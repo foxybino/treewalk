@@ -1,0 +1,16 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  body {
+    font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    background-color: #faf8f5;
+    color: #1f2421;
+  }
+}
+
+.tree-grid-bg {
+  background-image: radial-gradient(#d8d3c9 1px, transparent 1px);
+  background-size: 24px 24px;
+}

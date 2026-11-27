@@ -1,0 +1,156 @@
+export interface AuthUser {
+  email: string;
+  display_name: string;
+  roles: string[];
+  primary_role: 'founder' | 'admin' | 'editor' | 'viewer' | string;
+  can_view: boolean;
+  can_edit: boolean;
+  can_admin: boolean;
+  auth_mode: string;
+}
+
+export interface Label {
+  id: string;
+  name: string;
+  color: string;
+}
+
+export interface PersonSummary {
+  id: string;
+  gedcom_id: string | null;
+  given_name: string;
+  middle_name: string;
+  surname: string;
+  name_prefix: string;
+  name_suffix: string;
+  full_name: string;
+  sex: 'M' | 'F' | 'X' | 'U';
+  is_living: boolean;
+  is_private: boolean;
+  is_root: boolean;
+  birth_date: string;
+  birth_year: string;
+  birth_place: string;
+  death_date: string;
+  death_year: string;
+  death_place: string;
+  has_death: boolean;
+  photo_url: string | null;
+  labels: Label[];
+}
+
+export interface EventRecord {
+  id: string;
+  person_id: string | null;
+  family_id: string | null;
+  event_type: string;
+  date_raw: string;
+  date_sort: string;
+  place: string;
+  description: string;
+  value: string;
+  cause: string;
+}
+
+export interface AlternateName {
+  id: string;
+  person_id: string;
+  name_type: string;
+  given_name: string;
+  surname: string;
+  full_name: string;
+}
+
+export interface NoteRecord {
+  id: string;
+  entity_type: string;
+  entity_id: string;
+  content: string;
+  is_private: number;
+  created_at: string;
+}
+
+export interface MediaRecord {
+  id: string;
+  title: string;
+  filename: string;
+  mime_type: string;
+  url: string;
+  file_url: string | null;
+  is_primary: number;
+}
+
+export interface SourceRecord {
+  id: string;
+  title: string;
+  author: string;
+  publication: string;
+  text: string;
+  url: string;
+  page: string;
+}
+
+export interface ParentFamily {
+  family_id: string;
+  relationship: string;
+  parents: PersonSummary[];
+  siblings: PersonSummary[];
+}
+
+export interface SpouseFamily {
+  family_id: string;
+  relationship_type: string;
+  notes: string;
+  spouse: PersonSummary | null;
+  children: PersonSummary[];
+  events: EventRecord[];
+}
+
+export interface PersonDetail extends PersonSummary {
+  familysearch_id: string;
+  bio: string;
+  created_at: string;
+  updated_at: string;
+  alternate_names: AlternateName[];
+  events: EventRecord[];
+  notes: NoteRecord[];
+  media: MediaRecord[];
+  sources: SourceRecord[];
+  parent_families: ParentFamily[];
+  spouse_families: SpouseFamily[];
+}
+
+export interface TreeFamilyEdge {
+  id: string;
+  partner1_id: string | null;
+  partner2_id: string | null;
+  relationship_type: string;
+  marriage_date: string;
+  marriage_place: string;
+  child_ids: string[];
+}
+
+export interface TreeGraph {
+  root_id: string | null;
+  persons: Record<string, PersonSummary>;
+  families: TreeFamilyEdge[];
+}
+
+export interface TreeStats {
+  tree_name: string;
+  root_person_id: string | null;
+  persons: number;
+  families: number;
+  events: number;
+  media: number;
+  sources: number;
+  earliest_birth_year: string | null;
+  top_surnames: { surname: string; count: number }[];
+  labels: Label[];
+}
+
+export interface RelationshipPath {
+  connected: boolean;
+  label: string;
+  steps: { person: PersonSummary; edge: string }[];
+}

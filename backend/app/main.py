@@ -1,0 +1,857 @@
+"""Treewalk FastAPI application."""
+
+from __future__ import annotations
+
+import mimetypes
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Response, UploadFile, status
+from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.staticfiles import StaticFiles
+
+from . import exporters, repository
+from .auth import AuthUser, require_admin, require_editor, require_viewer
+from .config import Settings, get_settings
+from .dates import clean_raw_date, date_to_sort_key
+from .db import get_db, run_migrations
+from .importers.bundle import import_uploaded_bytes
+from .schemas import (
+    AddChildRequest,
+    AlternateNameCreate,
+    AuthMeResponse,
+    EventCreate,
+    EventUpdate,
+    FamilyCreate,
+    FamilyUpdate,
+    LabelCreate,
+    NoteCreate,
+    PersonCreate,
+    PersonUpdate,
+    QuickRelationRequest,
+    TreeSettingsUpdate,
+)
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    cfg = settings or get_settings()
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        cfg.data_dir.mkdir(parents=True, exist_ok=True)
+        cfg.media_dir.mkdir(parents=True, exist_ok=True)
+        run_migrations(cfg.db_path, cfg.migrations_dir)
+        yield
+
+    app = FastAPI(
+        title="Treewalk",
+        description="Open-source self-hosted family tree web app",
+        version="1.0.0",
+        lifespan=lifespan,
+    )
+
+    def _cfg() -> Settings:
+        return cfg
+
+    # Override dependency so tests can inject custom Settings
+    app.dependency_overrides[get_settings] = _cfg
+
+    # ------------------------------------------------------------------
+    # Health & Auth
+    # ------------------------------------------------------------------
+    @app.get("/api/health")
+    def health() -> dict[str, str]:
+        return {"status": "ok"}
+
+    @app.get("/api/auth/me", response_model=AuthMeResponse)
+    def auth_me(user: AuthUser = Depends(require_viewer)) -> AuthMeResponse:
+        return AuthMeResponse(
+            email=user.email,
+            display_name=user.display_name,
+            roles=list(user.roles),
+            primary_role=user.primary_role,
+            can_view=user.can_view,
+            can_edit=user.can_edit,
+            can_admin=user.can_admin,
+            auth_mode=user.auth_mode,
+        )
+
+    # ------------------------------------------------------------------
+    # Stats, Settings & Audit
+    # ------------------------------------------------------------------
+    @app.get("/api/stats")
+    def stats(
+        _user: AuthUser = Depends(require_viewer),
+        s: Settings = Depends(get_settings),
+    ) -> dict[str, Any]:
+        with get_db(s) as conn:
+            return repository.get_stats(conn)
+
+    @app.put("/api/settings")
+    def update_settings(
+        body: TreeSettingsUpdate,
+        user: AuthUser = Depends(require_admin),
+        s: Settings = Depends(get_settings),
+    ) -> dict[str, Any]:
+        with get_db(s) as conn:
+            conn.execute(
+                """
+                INSERT INTO tree_metadata (key, value) VALUES ('tree_name', ?)
+                ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+                """,
+                (body.tree_name.strip(),),
+            )
+            if body.root_person_id is not None:
+                conn.execute("UPDATE persons SET is_root = 0")
+                if body.root_person_id:
+                    conn.execute(
+                        "UPDATE persons SET is_root = 1 WHERE id = ?", (body.root_person_id,)
+                    )
+            repository.log_audit(conn, user.email, "update", "settings", "", body.tree_name)
+            return repository.get_stats(conn)
+
+    @app.get("/api/audit")
+    def list_audit(
+        limit: int = Query(50, ge=1, le=200),
+        _user: AuthUser = Depends(require_admin),
+        s: Settings = Depends(get_settings),
+    ) -> list[dict[str, Any]]:
+        with get_db(s) as conn:
+            rows = conn.execute(
+                "SELECT * FROM audit_log ORDER BY id DESC LIMIT ?", (limit,)
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    # ------------------------------------------------------------------
+    # Tree Graph & Relationship Finder
+    # ------------------------------------------------------------------
+    @app.get("/api/tree")
+    def get_tree(
+        root_id: str | None = Query(default=None),
+        ancestors: int = Query(default=3, ge=0, le=8),
+        descendants: int = Query(default=2, ge=0, le=8),
+        _user: AuthUser = Depends(require_viewer),
+        s: Settings = Depends(get_settings),
+    ) -> dict[str, Any]:
+        with get_db(s) as conn:
+            return repository.get_tree_graph(
+                conn, root_id=root_id, ancestors=ancestors, descendants=descendants
+            )
+
+    @app.get("/api/relationships/path")
+    def relationship_path(
+        person_a: str = Query(...),
+        person_b: str = Query(...),
+        _user: AuthUser = Depends(require_viewer),
+        s: Settings = Depends(get_settings),
+    ) -> dict[str, Any]:
+        with get_db(s) as conn:
+            return repository.find_relationship(conn, person_a, person_b)
+
+    # ------------------------------------------------------------------
+    # Persons CRUD
+    # ------------------------------------------------------------------
+    @app.get("/api/persons")
+    def list_persons(
+        q: str = Query(default=""),
+        surname: str = Query(default=""),
+        label_id: str = Query(default=""),
+        has_photo: bool | None = Query(default=None),
+        limit: int = Query(default=100, ge=1, le=500),
+        offset: int = Query(default=0, ge=0),
+        _user: AuthUser = Depends(require_viewer),
+        s: Settings = Depends(get_settings),
+    ) -> dict[str, Any]:
+        with get_db(s) as conn:
+            return repository.list_persons(
+                conn,
+                q=q,
+                surname=surname,
+                label_id=label_id,
+                has_photo=has_photo,
+                limit=limit,
+                offset=offset,
+            )
+
+    @app.post("/api/persons", status_code=status.HTTP_201_CREATED)
+    def create_person(
+        body: PersonCreate,
+        user: AuthUser = Depends(require_editor),
+        s: Settings = Depends(get_settings),
+    ) -> dict[str, Any]:
+        with get_db(s) as conn:
+            return repository.create_person(conn, body.model_dump(), user.email)
+
+    @app.get("/api/persons/{person_id}")
+    def get_person(
+        person_id: str,
+        _user: AuthUser = Depends(require_viewer),
+        s: Settings = Depends(get_settings),
+    ) -> dict[str, Any]:
+        with get_db(s) as conn:
+            detail = repository.get_person_detail(conn, person_id)
+            if not detail:
+                raise HTTPException(status_code=404, detail="Person not found")
+            return detail
+
+    @app.put("/api/persons/{person_id}")
+    def update_person(
+        person_id: str,
+        body: PersonUpdate,
+        user: AuthUser = Depends(require_editor),
+        s: Settings = Depends(get_settings),
+    ) -> dict[str, Any]:
+        with get_db(s) as conn:
+            detail = repository.update_person(
+                conn, person_id, body.model_dump(exclude_unset=True), user.email
+            )
+            if not detail:
+                raise HTTPException(status_code=404, detail="Person not found")
+            return detail
+
+    @app.delete("/api/persons/{person_id}", status_code=status.HTTP_204_NO_CONTENT)
+    def delete_person(
+        person_id: str,
+        user: AuthUser = Depends(require_editor),
+        s: Settings = Depends(get_settings),
+    ) -> Response:
+        with get_db(s) as conn:
+            ok = repository.delete_person(conn, person_id, user.email)
+            if not ok:
+                raise HTTPException(status_code=404, detail="Person not found")
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+    # ------------------------------------------------------------------
+    # Quick Relative Linking (Add Parent / Spouse / Child)
+    # ------------------------------------------------------------------
+    @app.post("/api/persons/{person_id}/relatives", status_code=status.HTTP_201_CREATED)
+    def add_relative(
+        person_id: str,
+        body: QuickRelationRequest,
+        user: AuthUser = Depends(require_editor),
+        s: Settings = Depends(get_settings),
+    ) -> dict[str, Any]:
+        with get_db(s) as conn:
+            anchor = conn.execute("SELECT * FROM persons WHERE id = ?", (person_id,)).fetchone()
+            if not anchor:
+                raise HTTPException(status_code=404, detail="Person not found")
+
+            if body.existing_person_id:
+                rel_row = conn.execute(
+                    "SELECT id FROM persons WHERE id = ?", (body.existing_person_id,)
+                ).fetchone()
+                if not rel_row:
+                    raise HTTPException(status_code=404, detail="Target person not found")
+                target_id = body.existing_person_id
+            elif body.new_person:
+                created = repository.create_person(
+                    conn, body.new_person.model_dump(), user.email
+                )
+                target_id = created["id"]
+            else:
+                raise HTTPException(
+                    status_code=400, detail="Provide existing_person_id or new_person"
+                )
+
+            if target_id == person_id:
+                raise HTTPException(status_code=400, detail="Cannot relate a person to themselves")
+
+            if body.relation == "spouse":
+                fam = repository.create_family(
+                    conn,
+                    {"partner1_id": person_id, "partner2_id": target_id},
+                    user.email,
+                )
+                return {"family": fam, "person": repository.get_person_detail(conn, person_id)}
+
+            if body.relation == "child":
+                fid = body.family_id
+                if not fid:
+                    existing_fam = conn.execute(
+                        "SELECT id FROM families WHERE partner1_id = ? OR partner2_id = ? LIMIT 1",
+                        (person_id, person_id),
+                    ).fetchone()
+                    if existing_fam:
+                        fid = existing_fam["id"]
+                    else:
+                        fam = repository.create_family(
+                            conn, {"partner1_id": person_id}, user.email
+                        )
+                        fid = fam["id"]
+                conn.execute(
+                    "INSERT OR IGNORE INTO family_children (family_id, child_id) VALUES (?, ?)",
+                    (fid, target_id),
+                )
+                repository.log_audit(conn, user.email, "link_child", "family", fid, target_id)
+                return {
+                    "family": repository.get_family_detail(conn, fid),
+                    "person": repository.get_person_detail(conn, person_id),
+                }
+
+            # relation == "parent"
+            existing_famc = conn.execute(
+                """
+                SELECT f.id, f.partner1_id, f.partner2_id
+                FROM family_children fc
+                JOIN families f ON f.id = fc.family_id
+                WHERE fc.child_id = ?
+                LIMIT 1
+                """,
+                (person_id,),
+            ).fetchone()
+            if existing_famc and (
+                existing_famc["partner1_id"] is None or existing_famc["partner2_id"] is None
+            ):
+                fid = existing_famc["id"]
+                if existing_famc["partner1_id"] is None:
+                    conn.execute(
+                        "UPDATE families SET partner1_id = ? WHERE id = ?", (target_id, fid)
+                    )
+                else:
+                    conn.execute(
+                        "UPDATE families SET partner2_id = ? WHERE id = ?", (target_id, fid)
+                    )
+                repository.log_audit(conn, user.email, "link_parent", "family", fid, target_id)
+            else:
+                fam = repository.create_family(
+                    conn,
+                    {"partner1_id": target_id, "child_ids": [person_id]},
+                    user.email,
+                )
+                fid = fam["id"]
+
+            return {
+                "family": repository.get_family_detail(conn, fid),
+                "person": repository.get_person_detail(conn, person_id),
+            }
+
+    # ------------------------------------------------------------------
+    # Person Events, Alternate Names, Notes, Labels
+    # ------------------------------------------------------------------
+    @app.post("/api/persons/{person_id}/events", status_code=status.HTTP_201_CREATED)
+    def add_person_event(
+        person_id: str,
+        body: EventCreate,
+        user: AuthUser = Depends(require_editor),
+        s: Settings = Depends(get_settings),
+    ) -> dict[str, Any]:
+        with get_db(s) as conn:
+            if not conn.execute("SELECT 1 FROM persons WHERE id = ?", (person_id,)).fetchone():
+                raise HTTPException(status_code=404, detail="Person not found")
+            ev_id = repository.new_id("ev_")
+            raw_date = clean_raw_date(body.date_raw)
+            conn.execute(
+                """
+                INSERT INTO events (id, person_id, event_type, date_raw, date_sort, place, description, value, cause)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    ev_id,
+                    person_id,
+                    body.event_type.strip().upper(),
+                    raw_date,
+                    date_to_sort_key(raw_date),
+                    body.place.strip(),
+                    body.description.strip(),
+                    body.value.strip(),
+                    body.cause.strip(),
+                ),
+            )
+            if body.event_type.strip().upper() == "DEAT":
+                conn.execute("UPDATE persons SET is_living = 0 WHERE id = ?", (person_id,))
+            repository.log_audit(conn, user.email, "create", "event", ev_id, body.event_type)
+            row = conn.execute("SELECT * FROM events WHERE id = ?", (ev_id,)).fetchone()
+            return dict(row)
+
+    @app.put("/api/events/{event_id}")
+    def update_event(
+        event_id: str,
+        body: EventUpdate,
+        user: AuthUser = Depends(require_editor),
+        s: Settings = Depends(get_settings),
+    ) -> dict[str, Any]:
+        with get_db(s) as conn:
+            row = conn.execute("SELECT * FROM events WHERE id = ?", (event_id,)).fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail="Event not found")
+            data = body.model_dump(exclude_unset=True)
+            fields: list[str] = []
+            values: list[Any] = []
+            for k in ("event_type", "place", "description", "value", "cause"):
+                if k in data and data[k] is not None:
+                    val = data[k].strip()
+                    if k == "event_type":
+                        val = val.upper()
+                    fields.append(f"{k} = ?")
+                    values.append(val)
+            if "date_raw" in data and data["date_raw"] is not None:
+                raw_date = clean_raw_date(data["date_raw"])
+                fields.append("date_raw = ?")
+                values.append(raw_date)
+                fields.append("date_sort = ?")
+                values.append(date_to_sort_key(raw_date))
+            if fields:
+                fields.append("updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')")
+                values.append(event_id)
+                conn.execute(f"UPDATE events SET {', '.join(fields)} WHERE id = ?", values)
+                repository.log_audit(conn, user.email, "update", "event", event_id, "")
+            updated = conn.execute("SELECT * FROM events WHERE id = ?", (event_id,)).fetchone()
+            return dict(updated)
+
+    @app.delete("/api/events/{event_id}", status_code=status.HTTP_204_NO_CONTENT)
+    def delete_event(
+        event_id: str,
+        user: AuthUser = Depends(require_editor),
+        s: Settings = Depends(get_settings),
+    ) -> Response:
+        with get_db(s) as conn:
+            res = conn.execute("DELETE FROM events WHERE id = ?", (event_id,))
+            if res.rowcount == 0:
+                raise HTTPException(status_code=404, detail="Event not found")
+            repository.log_audit(conn, user.email, "delete", "event", event_id, "")
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+    @app.post("/api/persons/{person_id}/alternate-names", status_code=status.HTTP_201_CREATED)
+    def add_alt_name(
+        person_id: str,
+        body: AlternateNameCreate,
+        user: AuthUser = Depends(require_editor),
+        s: Settings = Depends(get_settings),
+    ) -> dict[str, Any]:
+        with get_db(s) as conn:
+            if not conn.execute("SELECT 1 FROM persons WHERE id = ?", (person_id,)).fetchone():
+                raise HTTPException(status_code=404, detail="Person not found")
+            aid = repository.new_id("an_")
+            full = body.full_name.strip() or f"{body.given_name.strip()} {body.surname.strip()}".strip()
+            conn.execute(
+                """
+                INSERT INTO alternate_names (id, person_id, name_type, given_name, surname, full_name)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (aid, person_id, body.name_type.strip(), body.given_name.strip(), body.surname.strip(), full),
+            )
+            repository.log_audit(conn, user.email, "create", "alternate_name", aid, full)
+            return dict(conn.execute("SELECT * FROM alternate_names WHERE id = ?", (aid,)).fetchone())
+
+    @app.delete("/api/alternate-names/{alt_id}", status_code=status.HTTP_204_NO_CONTENT)
+    def delete_alt_name(
+        alt_id: str,
+        user: AuthUser = Depends(require_editor),
+        s: Settings = Depends(get_settings),
+    ) -> Response:
+        with get_db(s) as conn:
+            res = conn.execute("DELETE FROM alternate_names WHERE id = ?", (alt_id,))
+            if res.rowcount == 0:
+                raise HTTPException(status_code=404, detail="Alternate name not found")
+            repository.log_audit(conn, user.email, "delete", "alternate_name", alt_id, "")
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+    @app.post("/api/persons/{person_id}/notes", status_code=status.HTTP_201_CREATED)
+    def add_person_note(
+        person_id: str,
+        body: NoteCreate,
+        user: AuthUser = Depends(require_editor),
+        s: Settings = Depends(get_settings),
+    ) -> dict[str, Any]:
+        with get_db(s) as conn:
+            if not conn.execute("SELECT 1 FROM persons WHERE id = ?", (person_id,)).fetchone():
+                raise HTTPException(status_code=404, detail="Person not found")
+            nid = repository.new_id("nt_")
+            conn.execute(
+                "INSERT INTO notes (id, entity_type, entity_id, content, is_private) VALUES (?, 'person', ?, ?, ?)",
+                (nid, person_id, body.content.strip(), 1 if body.is_private else 0),
+            )
+            repository.log_audit(conn, user.email, "create", "note", nid, person_id)
+            return dict(conn.execute("SELECT * FROM notes WHERE id = ?", (nid,)).fetchone())
+
+    @app.delete("/api/notes/{note_id}", status_code=status.HTTP_204_NO_CONTENT)
+    def delete_note(
+        note_id: str,
+        user: AuthUser = Depends(require_editor),
+        s: Settings = Depends(get_settings),
+    ) -> Response:
+        with get_db(s) as conn:
+            res = conn.execute("DELETE FROM notes WHERE id = ?", (note_id,))
+            if res.rowcount == 0:
+                raise HTTPException(status_code=404, detail="Note not found")
+            repository.log_audit(conn, user.email, "delete", "note", note_id, "")
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+    # ------------------------------------------------------------------
+    # Families CRUD
+    # ------------------------------------------------------------------
+    @app.post("/api/families", status_code=status.HTTP_201_CREATED)
+    def create_family(
+        body: FamilyCreate,
+        user: AuthUser = Depends(require_editor),
+        s: Settings = Depends(get_settings),
+    ) -> dict[str, Any]:
+        with get_db(s) as conn:
+            return repository.create_family(conn, body.model_dump(), user.email)
+
+    @app.get("/api/families/{family_id}")
+    def get_family(
+        family_id: str,
+        _user: AuthUser = Depends(require_viewer),
+        s: Settings = Depends(get_settings),
+    ) -> dict[str, Any]:
+        with get_db(s) as conn:
+            fam = repository.get_family_detail(conn, family_id)
+            if not fam:
+                raise HTTPException(status_code=404, detail="Family not found")
+            return fam
+
+    @app.put("/api/families/{family_id}")
+    def update_family(
+        family_id: str,
+        body: FamilyUpdate,
+        user: AuthUser = Depends(require_editor),
+        s: Settings = Depends(get_settings),
+    ) -> dict[str, Any]:
+        with get_db(s) as conn:
+            existing = conn.execute("SELECT * FROM families WHERE id = ?", (family_id,)).fetchone()
+            if not existing:
+                raise HTTPException(status_code=404, detail="Family not found")
+            data = body.model_dump(exclude_unset=True)
+            fields: list[str] = []
+            values: list[Any] = []
+            for k in ("partner1_id", "partner2_id", "relationship_type", "notes"):
+                if k in data:
+                    val = data[k]
+                    if isinstance(val, str):
+                        val = val.strip() or (None if k.endswith("_id") else "")
+                    fields.append(f"{k} = ?")
+                    values.append(val)
+            if fields:
+                fields.append("updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')")
+                values.append(family_id)
+                conn.execute(f"UPDATE families SET {', '.join(fields)} WHERE id = ?", values)
+                repository.log_audit(conn, user.email, "update", "family", family_id, "")
+            return repository.get_family_detail(conn, family_id)  # type: ignore[return-value]
+
+    @app.delete("/api/families/{family_id}", status_code=status.HTTP_204_NO_CONTENT)
+    def delete_family(
+        family_id: str,
+        user: AuthUser = Depends(require_editor),
+        s: Settings = Depends(get_settings),
+    ) -> Response:
+        with get_db(s) as conn:
+            res = conn.execute("DELETE FROM families WHERE id = ?", (family_id,))
+            if res.rowcount == 0:
+                raise HTTPException(status_code=404, detail="Family not found")
+            repository.log_audit(conn, user.email, "delete", "family", family_id, "")
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+    @app.post("/api/families/{family_id}/children", status_code=status.HTTP_201_CREATED)
+    def add_family_child(
+        family_id: str,
+        body: AddChildRequest,
+        user: AuthUser = Depends(require_editor),
+        s: Settings = Depends(get_settings),
+    ) -> dict[str, Any]:
+        with get_db(s) as conn:
+            if not conn.execute("SELECT 1 FROM families WHERE id = ?", (family_id,)).fetchone():
+                raise HTTPException(status_code=404, detail="Family not found")
+            if not conn.execute("SELECT 1 FROM persons WHERE id = ?", (body.child_id,)).fetchone():
+                raise HTTPException(status_code=404, detail="Child person not found")
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO family_children (family_id, child_id, relationship, birth_order)
+                VALUES (?, ?, ?, ?)
+                """,
+                (family_id, body.child_id, body.relationship.strip(), body.birth_order),
+            )
+            repository.log_audit(conn, user.email, "link_child", "family", family_id, body.child_id)
+            return repository.get_family_detail(conn, family_id)  # type: ignore[return-value]
+
+    @app.delete("/api/families/{family_id}/children/{child_id}", status_code=status.HTTP_204_NO_CONTENT)
+    def remove_family_child(
+        family_id: str,
+        child_id: str,
+        user: AuthUser = Depends(require_editor),
+        s: Settings = Depends(get_settings),
+    ) -> Response:
+        with get_db(s) as conn:
+            conn.execute(
+                "DELETE FROM family_children WHERE family_id = ? AND child_id = ?",
+                (family_id, child_id),
+            )
+            repository.log_audit(conn, user.email, "unlink_child", "family", family_id, child_id)
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+    @app.post("/api/families/{family_id}/events", status_code=status.HTTP_201_CREATED)
+    def add_family_event(
+        family_id: str,
+        body: EventCreate,
+        user: AuthUser = Depends(require_editor),
+        s: Settings = Depends(get_settings),
+    ) -> dict[str, Any]:
+        with get_db(s) as conn:
+            if not conn.execute("SELECT 1 FROM families WHERE id = ?", (family_id,)).fetchone():
+                raise HTTPException(status_code=404, detail="Family not found")
+            ev_id = repository.new_id("ev_")
+            raw_date = clean_raw_date(body.date_raw)
+            conn.execute(
+                """
+                INSERT INTO events (id, family_id, event_type, date_raw, date_sort, place, description, value)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    ev_id,
+                    family_id,
+                    body.event_type.strip().upper(),
+                    raw_date,
+                    date_to_sort_key(raw_date),
+                    body.place.strip(),
+                    body.description.strip(),
+                    body.value.strip(),
+                ),
+            )
+            repository.log_audit(conn, user.email, "create", "family_event", ev_id, body.event_type)
+            return dict(conn.execute("SELECT * FROM events WHERE id = ?", (ev_id,)).fetchone())
+
+    # ------------------------------------------------------------------
+    # Labels
+    # ------------------------------------------------------------------
+    @app.get("/api/labels")
+    def list_labels(
+        _user: AuthUser = Depends(require_viewer),
+        s: Settings = Depends(get_settings),
+    ) -> list[dict[str, Any]]:
+        with get_db(s) as conn:
+            return [dict(r) for r in conn.execute("SELECT * FROM labels ORDER BY name ASC").fetchall()]
+
+    @app.post("/api/labels", status_code=status.HTTP_201_CREATED)
+    def create_label(
+        body: LabelCreate,
+        user: AuthUser = Depends(require_editor),
+        s: Settings = Depends(get_settings),
+    ) -> dict[str, Any]:
+        with get_db(s) as conn:
+            lid = repository.new_id("lbl_")
+            conn.execute(
+                "INSERT OR IGNORE INTO labels (id, name, color) VALUES (?, ?, ?)",
+                (lid, body.name.strip(), body.color.strip()),
+            )
+            row = conn.execute("SELECT * FROM labels WHERE name = ?", (body.name.strip(),)).fetchone()
+            repository.log_audit(conn, user.email, "create", "label", row["id"], row["name"])
+            return dict(row)
+
+    @app.post("/api/persons/{person_id}/labels/{label_id}", status_code=status.HTTP_204_NO_CONTENT)
+    def attach_label(
+        person_id: str,
+        label_id: str,
+        _user: AuthUser = Depends(require_editor),
+        s: Settings = Depends(get_settings),
+    ) -> Response:
+        with get_db(s) as conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO person_labels (person_id, label_id) VALUES (?, ?)",
+                (person_id, label_id),
+            )
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+    @app.delete("/api/persons/{person_id}/labels/{label_id}", status_code=status.HTTP_204_NO_CONTENT)
+    def detach_label(
+        person_id: str,
+        label_id: str,
+        _user: AuthUser = Depends(require_editor),
+        s: Settings = Depends(get_settings),
+    ) -> Response:
+        with get_db(s) as conn:
+            conn.execute(
+                "DELETE FROM person_labels WHERE person_id = ? AND label_id = ?",
+                (person_id, label_id),
+            )
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+    # ------------------------------------------------------------------
+    # Media Upload & Serving
+    # ------------------------------------------------------------------
+    @app.post("/api/persons/{person_id}/media", status_code=status.HTTP_201_CREATED)
+    async def upload_person_media(
+        person_id: str,
+        file: UploadFile = File(...),
+        title: str = Form(default=""),
+        is_primary: bool = Form(default=False),
+        user: AuthUser = Depends(require_editor),
+        s: Settings = Depends(get_settings),
+    ) -> dict[str, Any]:
+        payload = await file.read()
+        if len(payload) > s.max_upload_mb * 1024 * 1024:
+            raise HTTPException(status_code=413, detail="Uploaded file exceeds size limit")
+        ext = Path(file.filename or "photo.jpg").suffix.lower() or ".jpg"
+        if ext not in (".jpg", ".jpeg", ".png", ".gif", ".webp", ".pdf"):
+            raise HTTPException(status_code=400, detail="Unsupported media file type")
+
+        with get_db(s) as conn:
+            if not conn.execute("SELECT 1 FROM persons WHERE id = ?", (person_id,)).fetchone():
+                raise HTTPException(status_code=404, detail="Person not found")
+            mid = repository.new_id("med_")
+            stored = f"{mid}{ext}"
+            s.media_dir.mkdir(parents=True, exist_ok=True)
+            dst = s.media_dir / stored
+            dst.write_bytes(payload)
+            mime = file.content_type or mimetypes.guess_type(stored)[0] or "application/octet-stream"
+
+            conn.execute(
+                """
+                INSERT INTO media (id, title, filename, mime_type, file_size)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (mid, title.strip() or (file.filename or ""), stored, mime, len(payload)),
+            )
+            if is_primary:
+                conn.execute(
+                    "UPDATE media_links SET is_primary = 0 WHERE entity_type = 'person' AND entity_id = ?",
+                    (person_id,),
+                )
+            conn.execute(
+                """
+                INSERT INTO media_links (media_id, entity_type, entity_id, is_primary)
+                VALUES (?, 'person', ?, ?)
+                """,
+                (mid, person_id, 1 if is_primary else 0),
+            )
+            repository.log_audit(conn, user.email, "upload", "media", mid, stored)
+            return {
+                "id": mid,
+                "title": title.strip() or (file.filename or ""),
+                "file_url": f"/api/media/{mid}/file",
+                "mime_type": mime,
+            }
+
+    @app.get("/api/media/{media_id}/file")
+    def get_media_file(
+        media_id: str,
+        _user: AuthUser = Depends(require_viewer),
+        s: Settings = Depends(get_settings),
+    ) -> FileResponse:
+        with get_db(s) as conn:
+            row = conn.execute("SELECT * FROM media WHERE id = ?", (media_id,)).fetchone()
+            if not row or not row["filename"]:
+                raise HTTPException(status_code=404, detail="Media not found")
+            fpath = (s.media_dir / row["filename"]).resolve()
+            if not str(fpath).startswith(str(s.media_dir.resolve())) or not fpath.is_file():
+                raise HTTPException(status_code=404, detail="Media file missing on disk")
+            return FileResponse(
+                path=fpath,
+                media_type=row["mime_type"] or "application/octet-stream",
+                headers={"Cache-Control": "private, max-age=86400"},
+            )
+
+    # ------------------------------------------------------------------
+    # Import & Export
+    # ------------------------------------------------------------------
+    @app.post("/api/import")
+    async def import_tree(
+        file: UploadFile = File(...),
+        replace: bool = Form(default=True),
+        user: AuthUser = Depends(require_admin),
+        s: Settings = Depends(get_settings),
+    ) -> dict[str, Any]:
+        payload = await file.read()
+        if len(payload) > s.max_upload_mb * 1024 * 1024:
+            raise HTTPException(status_code=413, detail="Import archive exceeds size limit")
+        try:
+            with get_db(s) as conn:
+                return import_uploaded_bytes(
+                    conn=conn,
+                    filename=file.filename or "upload.ged",
+                    payload=payload,
+                    media_dir=s.media_dir,
+                    actor_email=user.email,
+                    replace=replace,
+                )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/api/export/{fmt}")
+    def export_tree(
+        fmt: str,
+        _user: AuthUser = Depends(require_viewer),
+        s: Settings = Depends(get_settings),
+    ) -> Response:
+        with get_db(s) as conn:
+            if fmt == "gedcom551":
+                content = exporters.export_gedcom(conn, version="5.5.1")
+                return PlainTextResponse(
+                    content,
+                    media_type="text/plain; charset=utf-8",
+                    headers={"Content-Disposition": 'attachment; filename="treewalk-gedcom-5.5.1.ged"'},
+                )
+            if fmt == "gedcom7":
+                content = exporters.export_gedcom(conn, version="7.0")
+                return PlainTextResponse(
+                    content,
+                    media_type="text/plain; charset=utf-8",
+                    headers={"Content-Disposition": 'attachment; filename="treewalk-gedcom-7.0.ged"'},
+                )
+            if fmt == "gedcom7-zip":
+                archive = exporters.export_gedcom_zip(conn, s.media_dir, version="7.0")
+                return Response(
+                    content=archive,
+                    media_type="application/zip",
+                    headers={"Content-Disposition": 'attachment; filename="treewalk-gedcom-7.0.gdz"'},
+                )
+            if fmt == "gedcom551-zip":
+                archive = exporters.export_gedcom_zip(conn, s.media_dir, version="5.5.1")
+                return Response(
+                    content=archive,
+                    media_type="application/zip",
+                    headers={"Content-Disposition": 'attachment; filename="treewalk-gedcom-5.5.1.zip"'},
+                )
+            if fmt == "gramps":
+                content = exporters.export_gramps_xml(conn)
+                return Response(
+                    content=content.encode("utf-8"),
+                    media_type="application/xml; charset=utf-8",
+                    headers={"Content-Disposition": 'attachment; filename="treewalk.gramps"'},
+                )
+            if fmt == "gedcomx":
+                content = exporters.export_gedcomx_json(conn)
+                return Response(
+                    content=content.encode("utf-8"),
+                    media_type="application/json; charset=utf-8",
+                    headers={"Content-Disposition": 'attachment; filename="treewalk-gedcomx.json"'},
+                )
+            if fmt == "csv":
+                content = exporters.export_csv(conn)
+                return PlainTextResponse(
+                    content,
+                    media_type="text/csv; charset=utf-8",
+                    headers={"Content-Disposition": 'attachment; filename="treewalk-individuals.csv"'},
+                )
+            raise HTTPException(
+                status_code=400,
+                detail="Unsupported format. Use gedcom551, gedcom551-zip, gedcom7, gedcom7-zip, gramps, gedcomx, or csv.",
+            )
+
+    # ------------------------------------------------------------------
+    # Frontend SPA static serving (when built dist/ exists)
+    # ------------------------------------------------------------------
+    if cfg.static_dir.is_dir():
+        assets_dir = cfg.static_dir / "assets"
+        if assets_dir.is_dir():
+            app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="assets")
+
+        index_html = cfg.static_dir / "index.html"
+
+        @app.get("/{full_path:path}", include_in_schema=False)
+        def serve_spa(full_path: str) -> FileResponse:
+            if full_path.startswith("api/"):
+                raise HTTPException(status_code=404, detail="Not found")
+            candidate = (cfg.static_dir / full_path).resolve()
+            if (
+                full_path
+                and str(candidate).startswith(str(cfg.static_dir.resolve()))
+                and candidate.is_file()
+            ):
+                return FileResponse(candidate)
+            return FileResponse(index_html)
+
+    return app
+
+
+app = create_app()

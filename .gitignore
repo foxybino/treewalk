@@ -1,0 +1,32 @@
+# Private family data — NEVER commit personal genealogy files
+import/
+*.ged
+*.gdz
+*.mftpkg
+*.gramps
+data/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+
+# Node / Frontend
+frontend/node_modules/
+frontend/dist/
+node_modules/
+dist/
+
+# Local env & OS
+.env
+.env.local
+.DS_Store
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
