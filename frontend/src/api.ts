@@ -55,12 +55,13 @@ export const api = {
   authMe: () => request<AuthUser>('/api/auth/me'),
   stats: () => request<TreeStats>('/api/stats'),
 
-  getTree: (rootId?: string | null, ancestors = 3, descendants = 2) => {
+  getTree: (rootId?: string | null, ancestors = 3, descendants = 2, full = false) => {
     const params = new URLSearchParams({
       ancestors: String(ancestors),
       descendants: String(descendants),
     });
     if (rootId) params.set('root_id', rootId);
+    if (full) params.set('full', 'true');
     return request<TreeGraph>(`/api/tree?${params.toString()}`);
   },
 
@@ -119,6 +120,13 @@ export const api = {
   addEvent: (personId: string, payload: Record<string, unknown>) =>
     request<EventRecord>(`/api/persons/${encodeURIComponent(personId)}/events`, {
       method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  updateEvent: (eventId: string, payload: Record<string, unknown>) =>
+    request<EventRecord>(`/api/events/${encodeURIComponent(eventId)}`, {
+      method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     }),

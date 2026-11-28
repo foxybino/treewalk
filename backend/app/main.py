@@ -39,6 +39,39 @@ SAFE_IMAGE_MIMES = {"image/jpeg", "image/png", "image/gif", "image/webp"}
 SAFE_SERVE_MIMES = SAFE_IMAGE_MIMES | {"application/pdf"}
 UPLOAD_CHUNK_SIZE = 64 * 1024
 
+EVENT_NAMES = {
+    "BIRT": "Birth",
+    "DEAT": "Death",
+    "CHR": "Christening",
+    "BAPM": "Baptism",
+    "BURI": "Burial",
+    "CREM": "Cremation",
+    "RESI": "Residence",
+    "OCCU": "Occupation",
+    "GRAD": "Graduation",
+    "CENS": "Census",
+    "MARR": "Marriage",
+    "DIV": "Divorce",
+    "ENGA": "Engagement",
+    "ADOP": "Adoption",
+    "IMMI": "Immigration",
+    "EMIG": "Emigration",
+    "RETI": "Retirement",
+    "EVEN": "Event",
+}
+
+
+def _event_summary(
+    event_type: str,
+    subject_name: str = "",
+    date_raw: str = "",
+    place: str = "",
+) -> str:
+    label = EVENT_NAMES.get(event_type.upper(), event_type.upper())
+    head = f"{label} for {subject_name}" if subject_name else label
+    details = ", ".join(p for p in (date_raw.strip(), place.strip()) if p)
+    return f"{head} ({details})" if details else head
+
 
 def _sniff_media_type(data: bytes) -> tuple[str, str] | None:
     """Detect and validate media MIME type & canonical extension strictly from magic bytes."""
@@ -366,12 +399,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         root_id: str | None = Query(default=None),
         ancestors: int = Query(default=3, ge=0, le=8),
         descendants: int = Query(default=2, ge=0, le=8),
+        full: bool = Query(default=False),
         _user: AuthUser = Depends(require_viewer),
         s: Settings = Depends(get_settings),
     ) -> dict[str, Any]:
         with get_db(s) as conn:
             return repository.get_tree_graph(
-                conn, root_id=root_id, ancestors=ancestors, descendants=descendants
+                conn,
+                root_id=root_id,
+                ancestors=ancestors,
+                descendants=descendants,
+                full=full,
             )
 
     @app.get("/api/relationships/path")
@@ -572,10 +610,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         s: Settings = Depends(get_settings),
     ) -> dict[str, Any]:
         with get_db(s) as conn:
-            if not conn.execute("SELECT 1 FROM persons WHERE id = ?", (person_id,)).fetchone():
+            person_row = conn.execute("SELECT * FROM persons WHERE id = ?", (person_id,)).fetchone()
+            if not person_row:
                 raise HTTPException(status_code=404, detail="Person not found")
             ev_id = repository.new_id("ev_")
             raw_date = clean_raw_date(body.date_raw)
+            etype = body.event_type.strip().upper()
+            place = body.place.strip()
+            desc = body.description.strip()
+            val = body.value.strip()
+            cause = body.cause.strip()
             conn.execute(
                 """
                 INSERT INTO events (id, person_id, event_type, date_raw, date_sort, place, description, value, cause)
@@ -584,18 +628,34 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 (
                     ev_id,
                     person_id,
-                    body.event_type.strip().upper(),
+                    etype,
                     raw_date,
                     date_to_sort_key(raw_date),
-                    body.place.strip(),
-                    body.description.strip(),
-                    body.value.strip(),
-                    body.cause.strip(),
+                    place,
+                    desc,
+                    val,
+                    cause,
                 ),
             )
-            if body.event_type.strip().upper() == "DEAT":
+            if etype == "DEAT":
                 conn.execute("UPDATE persons SET is_living = 0 WHERE id = ?", (person_id,))
-            repository.log_audit(conn, user.email, "create", "event", ev_id, body.event_type)
+            person_name = repository.format_full_name(person_row)
+            repository.log_audit(
+                conn,
+                user.email,
+                "create",
+                "event",
+                ev_id,
+                _event_summary(etype, person_name, raw_date, place),
+                after={
+                    "person": person_name,
+                    "event_type": etype,
+                    "date_raw": raw_date,
+                    "place": place,
+                    "description": desc,
+                    "cause": cause,
+                },
+            )
             row = conn.execute("SELECT * FROM events WHERE id = ?", (ev_id,)).fetchone()
             return dict(row)
 
@@ -610,6 +670,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             row = conn.execute("SELECT * FROM events WHERE id = ?", (event_id,)).fetchone()
             if not row:
                 raise HTTPException(status_code=404, detail="Event not found")
+            subject_name = ""
+            if row["person_id"]:
+                prow = conn.execute("SELECT * FROM persons WHERE id = ?", (row["person_id"],)).fetchone()
+                if prow:
+                    subject_name = repository.format_full_name(prow)
+            before_state = {
+                "person": subject_name,
+                "event_type": row["event_type"],
+                "date_raw": row["date_raw"],
+                "place": row["place"],
+                "description": row["description"],
+                "cause": row["cause"],
+            }
             data = body.model_dump(exclude_unset=True)
             fields: list[str] = []
             values: list[Any] = []
@@ -630,8 +703,30 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 fields.append("updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')")
                 values.append(event_id)
                 conn.execute(f"UPDATE events SET {', '.join(fields)} WHERE id = ?", values)
-                repository.log_audit(conn, user.email, "update", "event", event_id, "")
             updated = conn.execute("SELECT * FROM events WHERE id = ?", (event_id,)).fetchone()
+            if fields and updated:
+                repository.log_audit(
+                    conn,
+                    user.email,
+                    "update",
+                    "event",
+                    event_id,
+                    _event_summary(
+                        updated["event_type"],
+                        subject_name,
+                        updated["date_raw"],
+                        updated["place"],
+                    ),
+                    before=before_state,
+                    after={
+                        "person": subject_name,
+                        "event_type": updated["event_type"],
+                        "date_raw": updated["date_raw"],
+                        "place": updated["place"],
+                        "description": updated["description"],
+                        "cause": updated["cause"],
+                    },
+                )
             return dict(updated)
 
     @app.delete("/api/events/{event_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -641,10 +736,31 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         s: Settings = Depends(get_settings),
     ) -> Response:
         with get_db(s) as conn:
-            res = conn.execute("DELETE FROM events WHERE id = ?", (event_id,))
-            if res.rowcount == 0:
+            row = conn.execute("SELECT * FROM events WHERE id = ?", (event_id,)).fetchone()
+            if not row:
                 raise HTTPException(status_code=404, detail="Event not found")
-            repository.log_audit(conn, user.email, "delete", "event", event_id, "")
+            subject_name = ""
+            if row["person_id"]:
+                prow = conn.execute("SELECT * FROM persons WHERE id = ?", (row["person_id"],)).fetchone()
+                if prow:
+                    subject_name = repository.format_full_name(prow)
+            conn.execute("DELETE FROM events WHERE id = ?", (event_id,))
+            repository.log_audit(
+                conn,
+                user.email,
+                "delete",
+                "event",
+                event_id,
+                _event_summary(row["event_type"], subject_name, row["date_raw"], row["place"]),
+                before={
+                    "person": subject_name,
+                    "event_type": row["event_type"],
+                    "date_raw": row["date_raw"],
+                    "place": row["place"],
+                    "description": row["description"],
+                    "cause": row["cause"],
+                },
+            )
         return Response(status_code=status.HTTP_204_NO_CONTENT)
 
     @app.post("/api/persons/{person_id}/alternate-names", status_code=status.HTTP_201_CREATED)

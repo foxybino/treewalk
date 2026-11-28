@@ -674,8 +674,9 @@ def get_tree_graph(
     root_id: str | None = None,
     ancestors: int = 3,
     descendants: int = 2,
+    full: bool = False,
 ) -> dict[str, Any]:
-    """Return an hourglass subgraph centered on root_id for interactive tree rendering."""
+    """Return an hourglass subgraph centered on root_id, or the entire tree when full=True."""
     if not root_id:
         row = conn.execute(
             "SELECT id FROM persons WHERE is_root = 1 LIMIT 1"
@@ -699,6 +700,37 @@ def get_tree_graph(
     root_exists = conn.execute("SELECT id FROM persons WHERE id = ?", (root_id,)).fetchone()
     if not root_exists:
         return {"root_id": None, "persons": {}, "families": []}
+
+    if full:
+        p_rows = conn.execute("SELECT * FROM persons ORDER BY surname COLLATE NOCASE ASC, given_name COLLATE NOCASE ASC").fetchall()
+        persons_map = {p["id"]: p for p in serialize_person_summaries(conn, p_rows)}
+        f_rows = conn.execute("SELECT * FROM families").fetchall()
+        families_out: list[dict[str, Any]] = []
+        for f in f_rows:
+            child_rows = conn.execute(
+                "SELECT child_id FROM family_children WHERE family_id = ? ORDER BY birth_order ASC",
+                (f["id"],),
+            ).fetchall()
+            marr = conn.execute(
+                "SELECT date_raw, place FROM events WHERE family_id = ? AND event_type = 'MARR' LIMIT 1",
+                (f["id"],),
+            ).fetchone()
+            families_out.append(
+                {
+                    "id": f["id"],
+                    "partner1_id": f["partner1_id"] if f["partner1_id"] in persons_map else None,
+                    "partner2_id": f["partner2_id"] if f["partner2_id"] in persons_map else None,
+                    "relationship_type": f["relationship_type"],
+                    "marriage_date": marr["date_raw"] if marr else "",
+                    "marriage_place": marr["place"] if marr else "",
+                    "child_ids": [c["child_id"] for c in child_rows if c["child_id"] in persons_map],
+                }
+            )
+        return {
+            "root_id": root_id,
+            "persons": persons_map,
+            "families": families_out,
+        }
 
     included_persons: set[str] = {root_id}
     included_families: set[str] = set()

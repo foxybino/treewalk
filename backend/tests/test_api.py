@@ -524,4 +524,49 @@ def test_security_proxy_secret_media_sniffing_and_zip_limits(tmp_path: Path):
         _safe_extract_zip(zpath, tmp_path / "out2", max_members=0)
 
 
+def test_event_audit_summary_edit_and_full_tree(client: TestClient):
+    p = client.post(
+        "/api/persons",
+        headers=ADMIN_HEADERS,
+        json={"given_name": "Eleanor", "surname": "Fox", "sex": "F"},
+    ).json()
+    ev = client.post(
+        f"/api/persons/{p['id']}/events",
+        headers=ADMIN_HEADERS,
+        json={"event_type": "DEAT", "date_raw": "14 Nov 2026", "place": "Ridgewood, NJ"},
+    )
+    assert ev.status_code == 201
+    ev_id = ev.json()["id"]
+
+    # Edit the event
+    upd = client.put(
+        f"/api/events/{ev_id}",
+        headers=ADMIN_HEADERS,
+        json={"place": "Paramus, NJ", "description": "Peacefully at home"},
+    )
+    assert upd.status_code == 200
+    assert upd.json()["place"] == "Paramus, NJ"
+
+    # Audit log has rich human-readable summaries and before/after diffs
+    audit = client.get("/api/audit?entity_type=event", headers=ADMIN_HEADERS).json()["items"]
+    create_entry = next(e for e in audit if e["action"] == "create")
+    update_entry = next(e for e in audit if e["action"] == "update")
+    assert "Death for Eleanor Fox" in create_entry["summary"]
+    assert "14 Nov 2026" in create_entry["summary"]
+    assert "Paramus, NJ" in update_entry["summary"]
+    assert json.loads(update_entry["before_json"])["place"] == "Ridgewood, NJ"
+    assert json.loads(update_entry["after_json"])["place"] == "Paramus, NJ"
+
+    # Full tree returns disconnected people too
+    p2 = client.post(
+        "/api/persons",
+        headers=ADMIN_HEADERS,
+        json={"given_name": "Unlinked", "surname": "Branch", "sex": "M"},
+    ).json()
+    full_tree = client.get(f"/api/tree?root_id={p['id']}&full=true", headers=MEMBER_HEADERS).json()
+    assert p["id"] in full_tree["persons"]
+    assert p2["id"] in full_tree["persons"]
+
+
+
 

@@ -54,13 +54,22 @@ export function PersonDrawer({
     familysearch_id: '',
   });
 
-  // Add event form
+  // Add / Edit event form
   const [showEventForm, setShowEventForm] = useState(false);
   const [eventForm, setEventForm] = useState({
     event_type: 'BIRT',
     date_raw: '',
     place: '',
     description: '',
+    cause: '',
+  });
+  const [editingEventId, setEditingEventId] = useState<string | null>(null);
+  const [editEventForm, setEditEventForm] = useState({
+    event_type: 'BIRT',
+    date_raw: '',
+    place: '',
+    description: '',
+    cause: '',
   });
 
   // Add note
@@ -170,12 +179,37 @@ export function PersonDrawer({
     if (!person) return;
     try {
       await api.addEvent(person.id, eventForm);
-      setEventForm({ event_type: 'RESI', date_raw: '', place: '', description: '' });
+      setEventForm({ event_type: 'RESI', date_raw: '', place: '', description: '', cause: '' });
       setShowEventForm(false);
       await loadPerson(person.id);
       onMutated();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to add event');
+    }
+  };
+
+  const startEditEvent = (ev: PersonDetail['events'][number]) => {
+    setEditingEventId(ev.id);
+    setEditEventForm({
+      event_type: ev.event_type,
+      date_raw: ev.date_raw || '',
+      place: ev.place || '',
+      description: ev.description || '',
+      cause: ev.cause || '',
+    });
+  };
+
+  const handleSaveEventEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!person || !editingEventId) return;
+    setError('');
+    try {
+      await api.updateEvent(editingEventId, editEventForm);
+      setEditingEventId(null);
+      await loadPerson(person.id);
+      onMutated();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update event');
     }
   };
 
@@ -655,36 +689,126 @@ export function PersonDrawer({
                 {person.events.length === 0 && (
                   <p className="text-xs text-stone-400">No recorded events yet.</p>
                 )}
-                {person.events.map((ev) => (
-                  <div
-                    key={ev.id}
-                    className="flex items-start justify-between gap-2 p-3 rounded-xl border border-stoneborder bg-white"
-                  >
-                    <div>
-                      <div className="text-xs font-semibold text-forest-700">
-                        {EVENT_LABELS[ev.event_type] || ev.event_type}
-                        {ev.date_raw && <span className="text-ink font-normal"> · {ev.date_raw}</span>}
+                {person.events.map((ev) =>
+                  editingEventId === ev.id ? (
+                    <form
+                      key={ev.id}
+                      onSubmit={handleSaveEventEdit}
+                      className="p-3 rounded-xl bg-parchment border-2 border-forest-600/35 space-y-2"
+                    >
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <select
+                          value={editEventForm.event_type}
+                          onChange={(e) =>
+                            setEditEventForm({ ...editEventForm, event_type: e.target.value })
+                          }
+                          className="text-base sm:text-sm border border-stoneborder rounded-lg px-2.5 py-1.5 bg-white"
+                        >
+                          {Object.entries(EVENT_LABELS).map(([k, v]) => (
+                            <option key={k} value={k}>
+                              {v}
+                            </option>
+                          ))}
+                        </select>
+                        <input
+                          type="text"
+                          placeholder="Date (e.g. 14 May 1952)"
+                          value={editEventForm.date_raw}
+                          onChange={(e) =>
+                            setEditEventForm({ ...editEventForm, date_raw: e.target.value })
+                          }
+                          className="text-base sm:text-sm border border-stoneborder rounded-lg px-2.5 py-1.5 bg-white"
+                        />
                       </div>
-                      {ev.place && (
-                        <div className="text-xs text-stone-500 flex items-center gap-1 mt-0.5">
-                          <MapPin className="w-3 h-3 shrink-0" /> {ev.place}
+                      <input
+                        type="text"
+                        placeholder="Place (e.g. Bergen, New Jersey, USA)"
+                        value={editEventForm.place}
+                        onChange={(e) =>
+                          setEditEventForm({ ...editEventForm, place: e.target.value })
+                        }
+                        className="w-full text-base sm:text-sm border border-stoneborder rounded-lg px-2.5 py-1.5 bg-white"
+                      />
+                      <input
+                        type="text"
+                        placeholder="Details / description (optional)"
+                        value={editEventForm.description}
+                        onChange={(e) =>
+                          setEditEventForm({ ...editEventForm, description: e.target.value })
+                        }
+                        className="w-full text-base sm:text-sm border border-stoneborder rounded-lg px-2.5 py-1.5 bg-white"
+                      />
+                      {editEventForm.event_type === 'DEAT' && (
+                        <input
+                          type="text"
+                          placeholder="Cause of death (optional)"
+                          value={editEventForm.cause}
+                          onChange={(e) =>
+                            setEditEventForm({ ...editEventForm, cause: e.target.value })
+                          }
+                          className="w-full text-base sm:text-sm border border-stoneborder rounded-lg px-2.5 py-1.5 bg-white"
+                        />
+                      )}
+                      <div className="flex justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setEditingEventId(null)}
+                          className="text-xs px-3 py-1.5 rounded-lg border border-stoneborder bg-white"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="submit"
+                          className="text-xs px-3 py-1.5 rounded-lg bg-forest-600 text-white font-medium hover:bg-forest-700"
+                        >
+                          Save Event
+                        </button>
+                      </div>
+                    </form>
+                  ) : (
+                    <div
+                      key={ev.id}
+                      className="flex items-start justify-between gap-2 p-3 rounded-xl border border-stoneborder bg-white"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="text-xs font-semibold text-forest-700">
+                          {EVENT_LABELS[ev.event_type] || ev.event_type}
+                          {ev.date_raw && <span className="text-ink font-normal"> · {ev.date_raw}</span>}
+                        </div>
+                        {ev.place && (
+                          <div className="text-xs text-stone-500 flex items-center gap-1 mt-0.5">
+                            <MapPin className="w-3 h-3 shrink-0" /> {ev.place}
+                          </div>
+                        )}
+                        {(ev.description || ev.value || ev.cause) && (
+                          <div className="text-xs text-stone-600 mt-1">
+                            {[ev.description, ev.value, ev.cause ? `Cause: ${ev.cause}` : '']
+                              .filter(Boolean)
+                              .join(' · ')}
+                          </div>
+                        )}
+                      </div>
+                      {user.can_edit && (
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            onClick={() => startEditEvent(ev)}
+                            className="p-1 text-stone-400 hover:text-forest-700"
+                            title="Edit event"
+                          >
+                            <Edit3 className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            onClick={() => handleDeleteEvent(ev.id)}
+                            className="p-1 text-stone-400 hover:text-red-600"
+                            title="Delete event"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
                         </div>
                       )}
-                      {(ev.description || ev.value) && (
-                        <div className="text-xs text-stone-600 mt-1">{ev.description || ev.value}</div>
-                      )}
                     </div>
-                    {user.can_edit && (
-                      <button
-                        onClick={() => handleDeleteEvent(ev.id)}
-                        className="p-1 text-stone-400 hover:text-red-600"
-                        title="Delete event"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    )}
-                  </div>
-                ))}
+                  ),
+                )}
               </div>
             </section>
 

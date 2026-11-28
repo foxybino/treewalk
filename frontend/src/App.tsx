@@ -34,6 +34,7 @@ export function App() {
   const [graph, setGraph] = useState<TreeGraph>({ root_id: null, persons: {}, families: [] });
   const [rootId, setRootId] = useState<string | null>(null);
   const [depths, setDepths] = useState({ ancestors: 3, descendants: 2 });
+  const [fullTree, setFullTree] = useState(false);
   const [selectedPersonId, setSelectedPersonId] = useState<string | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
 
@@ -66,15 +67,20 @@ export function App() {
   }, [menuOpen]);
 
   const loadAll = useCallback(
-    async (targetRoot?: string | null, anc = depths.ancestors, desc = depths.descendants) => {
-      const [s, g] = await Promise.all([api.stats(), api.getTree(targetRoot, anc, desc)]);
+    async (
+      targetRoot?: string | null,
+      anc = depths.ancestors,
+      desc = depths.descendants,
+      isFull = fullTree,
+    ) => {
+      const [s, g] = await Promise.all([api.stats(), api.getTree(targetRoot, anc, desc, isFull)]);
       setStats(s);
       setGraph(g);
       if (g.root_id && !targetRoot) {
         setRootId(g.root_id);
       }
     },
-    [depths.ancestors, depths.descendants],
+    [depths.ancestors, depths.descendants, fullTree],
   );
 
   useEffect(() => {
@@ -303,9 +309,14 @@ export function App() {
             selectedPersonId={selectedPersonId}
             ancestorsDepth={depths.ancestors}
             descendantsDepth={depths.descendants}
+            fullTree={fullTree}
+            onToggleFullTree={(nextFull) => {
+              setFullTree(nextFull);
+              loadAll(rootId, depths.ancestors, depths.descendants, nextFull);
+            }}
             onChangeDepth={(anc, desc) => {
               setDepths({ ancestors: anc, descendants: desc });
-              loadAll(rootId, anc, desc);
+              loadAll(rootId, anc, desc, fullTree);
             }}
             onSelectPerson={setSelectedPersonId}
             onFocusPerson={handleFocusInTree}

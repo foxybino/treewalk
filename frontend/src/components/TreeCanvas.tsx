@@ -9,6 +9,8 @@ interface Props {
   selectedPersonId: string | null;
   ancestorsDepth: number;
   descendantsDepth: number;
+  fullTree: boolean;
+  onToggleFullTree: (full: boolean) => void;
   onChangeDepth: (ancestors: number, descendants: number) => void;
   onSelectPerson: (personId: string) => void;
   onFocusPerson: (personId: string) => void;
@@ -39,6 +41,8 @@ export function TreeCanvas({
   selectedPersonId,
   ancestorsDepth,
   descendantsDepth,
+  fullTree,
+  onToggleFullTree,
   onChangeDepth,
   onSelectPerson,
   onFocusPerson,
@@ -140,6 +144,49 @@ export function TreeCanvas({
             queue.push(cid);
           }
         }
+      }
+    }
+
+    // In Full Tree mode, also lay out any disconnected branches below the main tree
+    if (fullTree) {
+      let nextBaseGen = Math.max(0, ...Array.from(genMap.values())) + 2;
+      for (const pid of Object.keys(graph.persons)) {
+        if (genMap.has(pid)) continue;
+        genMap.set(pid, nextBaseGen);
+        const subQ: string[] = [pid];
+        while (subQ.length > 0) {
+          const c = subQ.shift()!;
+          const cg = genMap.get(c)!;
+          for (const f of famByChild.get(c) || []) {
+            for (const pr of [f.partner1_id, f.partner2_id]) {
+              if (pr && graph.persons[pr] && !genMap.has(pr)) {
+                genMap.set(pr, cg - 1);
+                subQ.push(pr);
+              }
+            }
+            for (const sid of f.child_ids) {
+              if (graph.persons[sid] && !genMap.has(sid)) {
+                genMap.set(sid, cg);
+                subQ.push(sid);
+              }
+            }
+          }
+          for (const f of famByPartner.get(c) || []) {
+            for (const sp of [f.partner1_id, f.partner2_id]) {
+              if (sp && graph.persons[sp] && !genMap.has(sp)) {
+                genMap.set(sp, cg);
+                subQ.push(sp);
+              }
+            }
+            for (const cid of f.child_ids) {
+              if (graph.persons[cid] && !genMap.has(cid)) {
+                genMap.set(cid, cg + 1);
+                subQ.push(cid);
+              }
+            }
+          }
+        }
+        nextBaseGen = Math.max(nextBaseGen, ...Array.from(genMap.values())) + 2;
       }
     }
 
@@ -259,7 +306,7 @@ export function TreeCanvas({
       edges: edgeLines,
       bounds: { minX, maxX, minY, maxY },
     };
-  }, [graph]);
+  }, [graph, fullTree]);
 
   const handleMouseDown = (e: React.MouseEvent) => {
     if ((e.target as HTMLElement).closest('button, select')) return;
@@ -401,31 +448,64 @@ export function TreeCanvas({
     >
       {/* Floating controls */}
       <div className="absolute top-3 left-3 right-3 sm:right-auto z-10 flex flex-wrap items-center gap-1.5 sm:gap-2 bg-white/95 backdrop-blur border border-stoneborder rounded-xl px-2.5 sm:px-3 py-1.5 sm:py-2 shadow-sm">
-        <div className="flex items-center gap-1 text-xs text-stone-600">
-          <span className="font-medium">Up</span>
-          <select
-            value={ancestorsDepth}
-            onChange={(e) => onChangeDepth(Number(e.target.value), descendantsDepth)}
-            className="border border-stoneborder rounded-md px-1.5 py-1 bg-parchment text-ink font-medium text-xs"
+        <div className="inline-flex rounded-lg bg-parchment p-0.5 border border-stoneborder">
+          <button
+            type="button"
+            onClick={() => onToggleFullTree(false)}
+            className={`px-2 py-1 rounded-md text-xs font-medium transition ${
+              !fullTree ? 'bg-white text-forest-700 shadow-sm' : 'text-stone-600 hover:text-ink'
+            }`}
+            title="Show ancestors and descendants around the focused person"
           >
-            {[1, 2, 3, 4, 5, 6].map((n) => (
-              <option key={n} value={n}>{n}</option>
-            ))}
-          </select>
-        </div>
-        <div className="w-px h-4 bg-stoneborder" />
-        <div className="flex items-center gap-1 text-xs text-stone-600">
-          <span className="font-medium">Down</span>
-          <select
-            value={descendantsDepth}
-            onChange={(e) => onChangeDepth(ancestorsDepth, Number(e.target.value))}
-            className="border border-stoneborder rounded-md px-1.5 py-1 bg-parchment text-ink font-medium text-xs"
+            Focused
+          </button>
+          <button
+            type="button"
+            onClick={() => onToggleFullTree(true)}
+            className={`px-2 py-1 rounded-md text-xs font-medium transition ${
+              fullTree ? 'bg-white text-forest-700 shadow-sm' : 'text-stone-600 hover:text-ink'
+            }`}
+            title="Show every person in the entire family tree"
           >
-            {[1, 2, 3, 4, 5].map((n) => (
-              <option key={n} value={n}>{n}</option>
-            ))}
-          </select>
+            Full Tree
+          </button>
         </div>
+        {!fullTree && (
+          <>
+            <div className="w-px h-4 bg-stoneborder" />
+            <div
+              className="flex items-center gap-1 text-xs text-stone-600"
+              title="Generations of ancestors shown above the focused person"
+            >
+              <span className="font-medium">Ancestors</span>
+              <select
+                value={ancestorsDepth}
+                onChange={(e) => onChangeDepth(Number(e.target.value), descendantsDepth)}
+                className="border border-stoneborder rounded-md px-1.5 py-1 bg-parchment text-ink font-medium text-xs"
+              >
+                {[1, 2, 3, 4, 5, 6].map((n) => (
+                  <option key={n} value={n}>{n}</option>
+                ))}
+              </select>
+            </div>
+            <div className="w-px h-4 bg-stoneborder" />
+            <div
+              className="flex items-center gap-1 text-xs text-stone-600"
+              title="Generations of descendants shown below the focused person"
+            >
+              <span className="font-medium">Descendants</span>
+              <select
+                value={descendantsDepth}
+                onChange={(e) => onChangeDepth(ancestorsDepth, Number(e.target.value))}
+                className="border border-stoneborder rounded-md px-1.5 py-1 bg-parchment text-ink font-medium text-xs"
+              >
+                {[1, 2, 3, 4, 5].map((n) => (
+                  <option key={n} value={n}>{n}</option>
+                ))}
+              </select>
+            </div>
+          </>
+        )}
         <div className="w-px h-4 bg-stoneborder" />
         <button
           onClick={() => setZoom((z) => Math.max(0.35, Number((z - 0.15).toFixed(2))))}
