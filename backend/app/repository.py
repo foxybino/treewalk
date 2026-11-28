@@ -675,6 +675,7 @@ def get_tree_graph(
     ancestors: int = 3,
     descendants: int = 2,
     full: bool = False,
+    expand_ids: list[str] | None = None,
 ) -> dict[str, Any]:
     """Return an hourglass subgraph centered on root_id, or the entire tree when full=True."""
     if not root_id:
@@ -730,6 +731,7 @@ def get_tree_graph(
             "root_id": root_id,
             "persons": persons_map,
             "families": families_out,
+            "expandable": {},
         }
 
     included_persons: set[str] = {root_id}
@@ -798,12 +800,102 @@ def get_tree_graph(
                         visited_down.add(cid)
                         down_queue.append((cid, depth + 1))
 
+    # Expand any explicitly requested branch nodes (1 hop of parents, spouses, siblings, children)
+    for eid in expand_ids or []:
+        if eid not in included_persons:
+            continue
+        # Parents & siblings
+        p_fams = conn.execute(
+            """
+            SELECT f.id, f.partner1_id, f.partner2_id
+            FROM family_children fc
+            JOIN families f ON f.id = fc.family_id
+            WHERE fc.child_id = ?
+            """,
+            (eid,),
+        ).fetchall()
+        for f in p_fams:
+            included_families.add(f["id"])
+            for parent_id in (f["partner1_id"], f["partner2_id"]):
+                if parent_id:
+                    included_persons.add(parent_id)
+            for s in conn.execute(
+                "SELECT child_id FROM family_children WHERE family_id = ?", (f["id"],)
+            ).fetchall():
+                included_persons.add(s["child_id"])
+
+        # Spouses & children
+        s_fams = conn.execute(
+            "SELECT id, partner1_id, partner2_id FROM families WHERE partner1_id = ? OR partner2_id = ?",
+            (eid, eid),
+        ).fetchall()
+        for f in s_fams:
+            included_families.add(f["id"])
+            for sp in (f["partner1_id"], f["partner2_id"]):
+                if sp:
+                    included_persons.add(sp)
+            for c in conn.execute(
+                "SELECT child_id FROM family_children WHERE family_id = ?", (f["id"],)
+            ).fetchall():
+                included_persons.add(c["child_id"])
+
     # Fetch all included persons
     p_list = list(included_persons)
     p_rows = conn.execute(
         f"SELECT * FROM persons WHERE id IN ({','.join('?' for _ in p_list)})", p_list
     ).fetchall()
     persons_map = {p["id"]: p for p in serialize_person_summaries(conn, p_rows)}
+
+    # Detect which included persons have hidden ancestors or hidden descendants/spouses
+    expandable: dict[str, dict[str, bool]] = {}
+    placeholders = ",".join("?" for _ in p_list)
+    parent_edges = conn.execute(
+        f"""
+        SELECT fc.child_id, f.partner1_id, f.partner2_id
+        FROM family_children fc
+        JOIN families f ON f.id = fc.family_id
+        WHERE fc.child_id IN ({placeholders})
+        """,
+        p_list,
+    ).fetchall()
+    for r in parent_edges:
+        cid = r["child_id"]
+        for par in (r["partner1_id"], r["partner2_id"]):
+            if par and par not in included_persons:
+                expandable.setdefault(cid, {"ancestors": False, "descendants": False})[
+                    "ancestors"
+                ] = True
+
+    spouse_fams = conn.execute(
+        f"""
+        SELECT id, partner1_id, partner2_id
+        FROM families
+        WHERE partner1_id IN ({placeholders}) OR partner2_id IN ({placeholders})
+        """,
+        [*p_list, *p_list],
+    ).fetchall()
+    if spouse_fams:
+        sf_ids = [f["id"] for f in spouse_fams]
+        sf_ph = ",".join("?" for _ in sf_ids)
+        sf_children: dict[str, list[str]] = {}
+        for r in conn.execute(
+            f"SELECT family_id, child_id FROM family_children WHERE family_id IN ({sf_ph})",
+            sf_ids,
+        ).fetchall():
+            sf_children.setdefault(r["family_id"], []).append(r["child_id"])
+        for f in spouse_fams:
+            for pid in (f["partner1_id"], f["partner2_id"]):
+                if not pid or pid not in included_persons:
+                    continue
+                other = f["partner2_id"] if pid == f["partner1_id"] else f["partner1_id"]
+                has_hidden_spouse = bool(other and other not in included_persons)
+                has_hidden_child = any(
+                    c not in included_persons for c in sf_children.get(f["id"], [])
+                )
+                if has_hidden_spouse or has_hidden_child:
+                    expandable.setdefault(pid, {"ancestors": False, "descendants": False})[
+                        "descendants"
+                    ] = True
 
     # Fetch all included families
     families_out: list[dict[str, Any]] = []
@@ -838,6 +930,7 @@ def get_tree_graph(
         "root_id": root_id,
         "persons": persons_map,
         "families": families_out,
+        "expandable": expandable,
     }
 
 

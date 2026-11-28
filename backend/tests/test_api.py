@@ -567,6 +567,37 @@ def test_event_audit_summary_edit_and_full_tree(client: TestClient):
     assert p["id"] in full_tree["persons"]
     assert p2["id"] in full_tree["persons"]
 
+    # Focused tree flags expandable branches and expands them via ?expand=
+    gp = client.post(
+        "/api/persons", headers=ADMIN_HEADERS, json={"given_name": "Grand", "surname": "Fox"}
+    ).json()
+    par = client.post(
+        "/api/persons", headers=ADMIN_HEADERS, json={"given_name": "Parent", "surname": "Fox"}
+    ).json()
+    client.post(
+        f"/api/persons/{par['id']}/relatives",
+        headers=ADMIN_HEADERS,
+        json={"relation": "parent", "existing_person_id": gp["id"]},
+    )
+    client.post(
+        f"/api/persons/{p['id']}/relatives",
+        headers=ADMIN_HEADERS,
+        json={"relation": "parent", "existing_person_id": par["id"]},
+    )
+    shallow = client.get(
+        f"/api/tree?root_id={p['id']}&ancestors=1&descendants=0", headers=MEMBER_HEADERS
+    ).json()
+    assert par["id"] in shallow["persons"]
+    assert gp["id"] not in shallow["persons"]
+    assert shallow["expandable"][par["id"]]["ancestors"] is True
+
+    expanded = client.get(
+        f"/api/tree?root_id={p['id']}&ancestors=1&descendants=0&expand={par['id']}",
+        headers=MEMBER_HEADERS,
+    ).json()
+    assert gp["id"] in expanded["persons"]
+
+
 
 
 

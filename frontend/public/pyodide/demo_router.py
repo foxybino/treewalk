@@ -114,6 +114,7 @@ def handle_rpc(method: str, params_json: str) -> str:
                 ancestors=int(params.get("ancestors", 3)),
                 descendants=int(params.get("descendants", 2)),
                 full=bool(params.get("full", False)),
+                expand_ids=params.get("expandIds") or [],
             )
         elif method == "listPersons":
             data = repository.list_persons(

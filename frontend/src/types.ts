@@ -187,6 +187,7 @@ export interface TreeGraph {
   root_id: string | null;
   persons: Record<string, PersonSummary>;
   families: TreeFamilyEdge[];
+  expandable?: Record<string, { ancestors: boolean; descendants: boolean }>;
 }
 
 export interface TreeStats {

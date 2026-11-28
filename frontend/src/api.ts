@@ -63,9 +63,21 @@ export const api = {
   authMe: () => (IS_DEMO_MODE ? pyodideRpc<AuthUser>('authMe') : request<AuthUser>('/api/auth/me')),
   stats: () => (IS_DEMO_MODE ? pyodideRpc<TreeStats>('stats') : request<TreeStats>('/api/stats')),
 
-  getTree: (rootId?: string | null, ancestors = 3, descendants = 2, full = false) => {
+  getTree: (
+    rootId?: string | null,
+    ancestors = 3,
+    descendants = 2,
+    full = false,
+    expandIds: string[] = [],
+  ) => {
     if (IS_DEMO_MODE) {
-      return pyodideRpc<TreeGraph>('getTree', { rootId: rootId || null, ancestors, descendants, full });
+      return pyodideRpc<TreeGraph>('getTree', {
+        rootId: rootId || null,
+        ancestors,
+        descendants,
+        full,
+        expandIds,
+      });
     }
     const params = new URLSearchParams({
       ancestors: String(ancestors),
@@ -73,6 +85,7 @@ export const api = {
     });
     if (rootId) params.set('root_id', rootId);
     if (full) params.set('full', 'true');
+    if (expandIds.length > 0) params.set('expand', expandIds.join(','));
     return request<TreeGraph>(`/api/tree?${params.toString()}`);
   },
 

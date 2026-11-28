@@ -39,6 +39,7 @@ export function App() {
   const [rootId, setRootId] = useState<string | null>(null);
   const [depths, setDepths] = useState({ ancestors: 3, descendants: 2 });
   const [fullTree, setFullTree] = useState(false);
+  const [expandedIds, setExpandedIds] = useState<string[]>([]);
   const [selectedPersonId, setSelectedPersonId] = useState<string | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
 
@@ -89,15 +90,19 @@ export function App() {
       anc = depths.ancestors,
       desc = depths.descendants,
       isFull = fullTree,
+      expIds = expandedIds,
     ) => {
-      const [s, g] = await Promise.all([api.stats(), api.getTree(targetRoot, anc, desc, isFull)]);
+      const [s, g] = await Promise.all([
+        api.stats(),
+        api.getTree(targetRoot, anc, desc, isFull, expIds),
+      ]);
       setStats(s);
       setGraph(g);
       if (g.root_id && !targetRoot) {
         setRootId(g.root_id);
       }
     },
-    [depths.ancestors, depths.descendants, fullTree],
+    [depths.ancestors, depths.descendants, fullTree, expandedIds],
   );
 
   useEffect(() => {
@@ -128,8 +133,15 @@ export function App() {
 
   const handleFocusInTree = (id: string) => {
     setRootId(id);
+    setExpandedIds([]);
     setTab('tree');
-    loadAll(id, depths.ancestors, depths.descendants);
+    loadAll(id, depths.ancestors, depths.descendants, fullTree, []);
+  };
+
+  const handleExpandPerson = (personId: string) => {
+    const next = expandedIds.includes(personId) ? expandedIds : [...expandedIds, personId];
+    setExpandedIds(next);
+    loadAll(rootId, depths.ancestors, depths.descendants, false, next);
   };
 
   const handleMutated = () => {
@@ -415,12 +427,14 @@ export function App() {
             fullTree={fullTree}
             onToggleFullTree={(nextFull) => {
               setFullTree(nextFull);
-              loadAll(rootId, depths.ancestors, depths.descendants, nextFull);
+              setExpandedIds([]);
+              loadAll(rootId, depths.ancestors, depths.descendants, nextFull, []);
             }}
             onChangeDepth={(anc, desc) => {
               setDepths({ ancestors: anc, descendants: desc });
-              loadAll(rootId, anc, desc, fullTree);
+              loadAll(rootId, anc, desc, fullTree, expandedIds);
             }}
+            onExpandPerson={handleExpandPerson}
             onSelectPerson={setSelectedPersonId}
             onFocusPerson={handleFocusInTree}
           />

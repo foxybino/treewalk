@@ -1,5 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { Focus, Maximize2, Minus, Plus, RotateCcw } from 'lucide-react';
+import { Focus, Maximize2, Minus, MoreHorizontal, Plus, RotateCcw } from 'lucide-react';
 import type { PersonSummary, TreeFamilyEdge, TreeGraph } from '../types';
 import { formatLifespan } from '../api';
 import { Avatar } from './Avatar';
@@ -12,6 +12,7 @@ interface Props {
   fullTree: boolean;
   onToggleFullTree: (full: boolean) => void;
   onChangeDepth: (ancestors: number, descendants: number) => void;
+  onExpandPerson: (personId: string) => void;
   onSelectPerson: (personId: string) => void;
   onFocusPerson: (personId: string) => void;
 }
@@ -44,6 +45,7 @@ export function TreeCanvas({
   fullTree,
   onToggleFullTree,
   onChangeDepth,
+  onExpandPerson,
   onSelectPerson,
   onFocusPerson,
 }: Props) {
@@ -560,10 +562,11 @@ export function TreeCanvas({
             ))}
           </svg>
 
-          {/* Person cards */}
+          {/* Person cards + faded ellipsis branch expanders */}
           {nodes.map((node) => {
             const isSelected = node.id === selectedPersonId;
             const span = formatLifespan(node.person);
+            const exp = !fullTree ? graph.expandable?.[node.id] : undefined;
             const borderTone = node.isRoot
               ? 'border-forest-600 ring-2 ring-forest-600/20'
               : isSelected
@@ -571,45 +574,112 @@ export function TreeCanvas({
                 : 'border-stoneborder hover:border-forest-600/60';
 
             return (
-              <div
-                key={node.id}
-                style={{
-                  position: 'absolute',
-                  left: node.x,
-                  top: node.y,
-                  width: CARD_W,
-                  height: CARD_H,
-                }}
-                onClick={() => {
-                  if (!dragRef.current.moved) onSelectPerson(node.id);
-                }}
-                className={`group bg-white rounded-xl border ${borderTone} shadow-sm hover:shadow-md transition-all px-3 py-2 flex items-center gap-2.5 cursor-pointer`}
-              >
-                <Avatar person={node.person} size="md" />
-                <div className="min-w-0 flex-1">
-                  <div className="font-serif font-semibold text-sm text-ink truncate leading-tight">
-                    {node.person.full_name}
+              <React.Fragment key={node.id}>
+                {/* Faded upward kinship line + ellipsis expander for hidden ancestors */}
+                {exp?.ancestors && (
+                  <div
+                    style={{
+                      position: 'absolute',
+                      left: node.x + CARD_W / 2 - 18,
+                      top: node.y - 44,
+                      width: 36,
+                      height: 44,
+                    }}
+                    className="flex flex-col items-center justify-end pointer-events-auto"
+                  >
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onExpandPerson(node.id);
+                      }}
+                      title={`Expand ancestors of ${node.person.full_name}`}
+                      className="w-8 h-5 rounded-full bg-white/90 hover:bg-forest-50 border border-stone-300/90 hover:border-forest-600 text-stone-500 hover:text-forest-700 flex items-center justify-center shadow-sm transition"
+                    >
+                      <MoreHorizontal className="w-4 h-4" />
+                    </button>
+                    <div
+                      className="w-0.5 flex-1"
+                      style={{
+                        background:
+                          'linear-gradient(to bottom, rgba(156, 163, 175, 0.25), rgba(156, 163, 175, 0.75))',
+                      }}
+                    />
                   </div>
-                  {span && <div className="text-xs text-stone-500 mt-0.5 truncate">{span}</div>}
-                  {node.person.birth_place && (
-                    <div className="text-[11px] text-stone-400 truncate">
-                      {node.person.birth_place.split(',')[0]}
+                )}
+
+                <div
+                  style={{
+                    position: 'absolute',
+                    left: node.x,
+                    top: node.y,
+                    width: CARD_W,
+                    height: CARD_H,
+                  }}
+                  onClick={() => {
+                    if (!dragRef.current.moved) onSelectPerson(node.id);
+                  }}
+                  className={`group bg-white rounded-xl border ${borderTone} shadow-sm hover:shadow-md transition-all px-3 py-2 flex items-center gap-2.5 cursor-pointer`}
+                >
+                  <Avatar person={node.person} size="md" />
+                  <div className="min-w-0 flex-1">
+                    <div className="font-serif font-semibold text-sm text-ink truncate leading-tight">
+                      {node.person.full_name}
                     </div>
+                    {span && <div className="text-xs text-stone-500 mt-0.5 truncate">{span}</div>}
+                    {node.person.birth_place && (
+                      <div className="text-[11px] text-stone-400 truncate">
+                        {node.person.birth_place.split(',')[0]}
+                      </div>
+                    )}
+                  </div>
+                  {!node.isRoot && (
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onFocusPerson(node.id);
+                      }}
+                      title="Center tree on this person"
+                      className="opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity p-2 sm:p-1.5 rounded-lg bg-forest-50 text-forest-700 hover:bg-forest-100"
+                    >
+                      <Focus className="w-3.5 h-3.5" />
+                    </button>
                   )}
                 </div>
-                {!node.isRoot && (
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onFocusPerson(node.id);
+
+                {/* Faded downward kinship line + ellipsis expander for hidden descendants/spouses */}
+                {exp?.descendants && (
+                  <div
+                    style={{
+                      position: 'absolute',
+                      left: node.x + CARD_W / 2 - 18,
+                      top: node.y + CARD_H,
+                      width: 36,
+                      height: 44,
                     }}
-                    title="Center tree on this person"
-                    className="opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity p-2 sm:p-1.5 rounded-lg bg-forest-50 text-forest-700 hover:bg-forest-100"
+                    className="flex flex-col items-center justify-start pointer-events-auto"
                   >
-                    <Focus className="w-3.5 h-3.5" />
-                  </button>
+                    <div
+                      className="w-0.5 flex-1"
+                      style={{
+                        background:
+                          'linear-gradient(to bottom, rgba(156, 163, 175, 0.75), rgba(156, 163, 175, 0.25))',
+                      }}
+                    />
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onExpandPerson(node.id);
+                      }}
+                      title={`Expand descendants & connections of ${node.person.full_name}`}
+                      className="w-8 h-5 rounded-full bg-white/90 hover:bg-forest-50 border border-stone-300/90 hover:border-forest-600 text-stone-500 hover:text-forest-700 flex items-center justify-center shadow-sm transition"
+                    >
+                      <MoreHorizontal className="w-4 h-4" />
+                    </button>
+                  </div>
                 )}
-              </div>
+              </React.Fragment>
             );
           })}
         </div>

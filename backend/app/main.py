@@ -400,9 +400,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         ancestors: int = Query(default=3, ge=0, le=8),
         descendants: int = Query(default=2, ge=0, le=8),
         full: bool = Query(default=False),
+        expand: str = Query(default=""),
         _user: AuthUser = Depends(require_viewer),
         s: Settings = Depends(get_settings),
     ) -> dict[str, Any]:
+        expand_ids = [x.strip() for x in expand.split(",") if x.strip()]
         with get_db(s) as conn:
             return repository.get_tree_graph(
                 conn,
@@ -410,6 +412,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 ancestors=ancestors,
                 descendants=descendants,
                 full=full,
+                expand_ids=expand_ids,
             )
 
     @app.get("/api/relationships/path")
