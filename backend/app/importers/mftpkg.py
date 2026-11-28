@@ -365,6 +365,19 @@ def import_mftpkg(
                     """,
                     (mid, pid, 1 if idx == 0 else 0, idx),
                 )
+                mrow = conn.execute(
+                    "SELECT url, title FROM media WHERE id = ?", (mid,)
+                ).fetchone()
+                if mrow and mrow["url"] and (
+                    mrow["url"].startswith("http://") or mrow["url"].startswith("https://")
+                ):
+                    conn.execute(
+                        """
+                        INSERT INTO person_links (id, person_id, url, title, link_type)
+                        VALUES (?, ?, ?, ?, 'Web Home')
+                        """,
+                        (new_id("lnk_"), pid, mrow["url"], mrow["title"] or ""),
+                    )
 
         # Sources
         source_map: dict[int, str] = {}

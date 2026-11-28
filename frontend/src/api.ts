@@ -6,6 +6,7 @@ import type {
   EventRecord,
   NoteRecord,
   PersonDetail,
+  PersonLinkRecord,
   PersonSummary,
   RelationshipPath,
   SnapshotRecord,
@@ -116,6 +117,16 @@ export const api = {
 
   deleteNote: (noteId: string) =>
     request<void>(`/api/notes/${encodeURIComponent(noteId)}`, { method: 'DELETE' }),
+
+  addLink: (personId: string, payload: { url: string; title: string; link_type: string }) =>
+    request<PersonLinkRecord>(`/api/persons/${encodeURIComponent(personId)}/links`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  deleteLink: (linkId: string) =>
+    request<void>(`/api/links/${encodeURIComponent(linkId)}`, { method: 'DELETE' }),
 
   removeFamilyChild: (familyId: string, childId: string) =>
     request<void>(`/api/families/${encodeURIComponent(familyId)}/children/${encodeURIComponent(childId)}`, {

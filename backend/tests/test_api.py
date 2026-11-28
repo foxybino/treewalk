@@ -393,3 +393,61 @@ def test_change_log_diffs_and_snapshot_rollback(client: TestClient):
     snaps = client.get("/api/snapshots", headers=ADMIN_HEADERS).json()
     assert len(snaps) == 2
 
+
+def test_person_links_and_gedcom_gramps_export(client: TestClient):
+    p = client.post(
+        "/api/persons",
+        headers=ADMIN_HEADERS,
+        json={"given_name": "Grace", "surname": "Hopper", "sex": "F"},
+    ).json()
+
+    # Reject non-http(s) schemes
+    bad = client.post(
+        f"/api/persons/{p['id']}/links",
+        headers=ADMIN_HEADERS,
+        json={"url": "javascript:alert(1)", "title": "Bad"},
+    )
+    assert bad.status_code == 400
+
+    # Add valid link
+    lnk = client.post(
+        f"/api/persons/{p['id']}/links",
+        headers=ADMIN_HEADERS,
+        json={
+            "url": "https://en.wikipedia.org/wiki/Grace_Hopper",
+            "title": "Wikipedia",
+            "link_type": "Wikipedia",
+        },
+    )
+    assert lnk.status_code == 201
+    link_id = lnk.json()["id"]
+
+    # Present in person detail
+    detail = client.get(f"/api/persons/{p['id']}", headers=MEMBER_HEADERS).json()
+    assert len(detail["links"]) == 1
+    assert detail["links"][0]["url"] == "https://en.wikipedia.org/wiki/Grace_Hopper"
+
+    # Present in GEDCOM 5.5.1, GEDCOM 7.0, and Gramps XML exports
+    g7 = client.get("/api/export/gedcom7", headers=MEMBER_HEADERS).text
+    assert "1 WWW https://en.wikipedia.org/wiki/Grace_Hopper" in g7
+
+    gramps = client.get("/api/export/gramps", headers=MEMBER_HEADERS).text
+    assert 'href="https://en.wikipedia.org/wiki/Grace_Hopper"' in gramps
+
+    # Round-trip GEDCOM import preserves WWW link
+    imp = client.post(
+        "/api/import",
+        headers=ADMIN_HEADERS,
+        files={"file": ("roundtrip.ged", g7.encode("utf-8"), "text/plain")},
+        data={"replace": "true"},
+    )
+    assert imp.status_code == 200
+    reimported = client.get("/api/persons", headers=MEMBER_HEADERS).json()["items"][0]
+    re_detail = client.get(f"/api/persons/{reimported['id']}", headers=MEMBER_HEADERS).json()
+    assert re_detail["links"][0]["url"] == "https://en.wikipedia.org/wiki/Grace_Hopper"
+
+    # Delete link
+    assert client.delete(f"/api/links/{re_detail['links'][0]['id']}", headers=ADMIN_HEADERS).status_code == 204
+    assert link_id != ""
+
+

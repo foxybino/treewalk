@@ -142,6 +142,7 @@ def _rgb_float_to_hex(raw: str) -> str:
 def clear_tree_data(conn: sqlite3.Connection) -> None:
     """Wipe all genealogy records while preserving schema_migrations and audit_log."""
     for table in (
+        "person_links",
         "person_labels",
         "labels",
         "source_links",
@@ -430,6 +431,24 @@ def import_gedcom(
                     conn.execute(
                         "INSERT OR IGNORE INTO person_labels (person_id, label_id) VALUES (?, ?)",
                         (pid, label_map[ref]),
+                    )
+            elif child.tag == "WWW":
+                url = child.value.strip()
+                if url.startswith("http://") or url.startswith("https://"):
+                    titl_node = child.first("TITL")
+                    type_node = child.first("TYPE")
+                    conn.execute(
+                        """
+                        INSERT INTO person_links (id, person_id, url, title, link_type)
+                        VALUES (?, ?, ?, ?, ?)
+                        """,
+                        (
+                            new_id("lnk_"),
+                            pid,
+                            url,
+                            titl_node.value.strip() if titl_node else "",
+                            type_node.value.strip() if type_node else "Web Home",
+                        ),
                     )
 
     # Pass 3: FAM

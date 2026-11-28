@@ -68,6 +68,12 @@ class NoteCreate(BaseModel):
     is_private: bool = False
 
 
+class PersonLinkCreate(BaseModel):
+    url: str = Field(..., min_length=4, max_length=2048)
+    title: str = Field(default="", max_length=200)
+    link_type: str = Field(default="Web Home", max_length=64)
+
+
 class PersonCreate(BaseModel):
     given_name: str = Field(default="", max_length=200)
     middle_name: str = Field(default="", max_length=200)

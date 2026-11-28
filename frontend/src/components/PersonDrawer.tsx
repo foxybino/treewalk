@@ -2,7 +2,9 @@ import React, { useEffect, useState } from 'react';
 import {
   Calendar,
   Edit3,
+  ExternalLink,
   Focus,
+  Link2,
   MapPin,
   Plus,
   Trash2,
@@ -60,6 +62,14 @@ export function PersonDrawer({
   // Add note
   const [noteText, setNoteText] = useState('');
 
+  // Add link
+  const [showLinkForm, setShowLinkForm] = useState(false);
+  const [linkForm, setLinkForm] = useState({
+    url: '',
+    title: '',
+    link_type: 'Web Home',
+  });
+
   // Add relative modal
   const [relModal, setRelModal] = useState<'parent' | 'spouse' | 'child' | null>(null);
   const [relMode, setRelMode] = useState<'new' | 'existing'>('new');
@@ -99,6 +109,7 @@ export function PersonDrawer({
     if (personId) {
       setEditing(false);
       setShowEventForm(false);
+      setShowLinkForm(false);
       setRelModal(null);
       loadPerson(personId);
     } else {
@@ -161,6 +172,34 @@ export function PersonDrawer({
   const handleDeleteNote = async (noteId: string) => {
     if (!person) return;
     await api.deleteNote(noteId);
+    await loadPerson(person.id);
+  };
+
+  const handleAddLink = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!person || !linkForm.url.trim()) return;
+    setError('');
+    try {
+      let url = linkForm.url.trim();
+      if (!/^https?:\/\//i.test(url)) {
+        url = `https://${url}`;
+      }
+      await api.addLink(person.id, {
+        url,
+        title: linkForm.title.trim(),
+        link_type: linkForm.link_type,
+      });
+      setLinkForm({ url: '', title: '', link_type: 'Web Home' });
+      setShowLinkForm(false);
+      await loadPerson(person.id);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to add link');
+    }
+  };
+
+  const handleDeleteLink = async (linkId: string) => {
+    if (!person) return;
+    await api.deleteLink(linkId);
     await loadPerson(person.id);
   };
 
@@ -640,6 +679,112 @@ export function PersonDrawer({
                 </div>
               </section>
             )}
+
+            {/* Links / URIs */}
+            <section className="space-y-2.5">
+              <div className="flex items-center justify-between">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-stone-500 flex items-center gap-1.5">
+                  <Link2 className="w-3.5 h-3.5" /> Links
+                </h3>
+                {user.can_edit && (
+                  <button
+                    onClick={() => setShowLinkForm((v) => !v)}
+                    className="inline-flex items-center gap-1 text-xs font-medium text-forest-700 hover:underline"
+                  >
+                    <Plus className="w-3.5 h-3.5" /> Add Link
+                  </button>
+                )}
+              </div>
+
+              {showLinkForm && (
+                <form onSubmit={handleAddLink} className="p-3 rounded-xl bg-parchment border border-stoneborder space-y-2">
+                  <input
+                    required
+                    type="text"
+                    placeholder="URL (e.g. https://findagrave.com/...)"
+                    value={linkForm.url}
+                    onChange={(e) => setLinkForm({ ...linkForm, url: e.target.value })}
+                    className="w-full text-base sm:text-sm border border-stoneborder rounded-lg px-2.5 py-1.5 bg-white"
+                  />
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      placeholder="Label (optional)"
+                      value={linkForm.title}
+                      onChange={(e) => setLinkForm({ ...linkForm, title: e.target.value })}
+                      className="text-base sm:text-sm border border-stoneborder rounded-lg px-2.5 py-1.5 bg-white"
+                    />
+                    <select
+                      value={linkForm.link_type}
+                      onChange={(e) => setLinkForm({ ...linkForm, link_type: e.target.value })}
+                      className="text-base sm:text-sm border border-stoneborder rounded-lg px-2.5 py-1.5 bg-white"
+                    >
+                      <option value="Web Home">Web Page</option>
+                      <option value="FamilySearch">FamilySearch</option>
+                      <option value="Find a Grave">Find a Grave</option>
+                      <option value="Obituary">Obituary</option>
+                      <option value="Wikipedia">Wikipedia</option>
+                      <option value="Photo Album">Photo Album</option>
+                      <option value="Social">Social</option>
+                    </select>
+                  </div>
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowLinkForm(false)}
+                      className="text-xs px-3 py-1.5 rounded-lg border border-stoneborder"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="submit"
+                      className="text-xs px-3 py-1.5 rounded-lg bg-forest-600 text-white font-medium hover:bg-forest-700"
+                    >
+                      Save Link
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              <div className="space-y-1.5">
+                {(!person.links || person.links.length === 0) && (
+                  <p className="text-xs text-stone-400">No links attached yet.</p>
+                )}
+                {(person.links || []).map((lnk) => (
+                  <div
+                    key={lnk.id}
+                    className="flex items-center justify-between gap-2 p-2.5 rounded-xl border border-stoneborder bg-white"
+                  >
+                    <a
+                      href={lnk.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="flex items-center gap-2 min-w-0 flex-1 group"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5 text-forest-600 shrink-0" />
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-forest-700 group-hover:underline truncate">
+                          {lnk.title || lnk.url}
+                        </div>
+                        <div className="text-[11px] text-stone-400 truncate">
+                          {lnk.link_type !== 'Web Home' ? `${lnk.link_type} · ` : ''}
+                          {lnk.url}
+                        </div>
+                      </div>
+                    </a>
+                    {user.can_edit && (
+                      <button
+                        onClick={() => handleDeleteLink(lnk.id)}
+                        className="p-1 text-stone-400 hover:text-red-600 shrink-0"
+                        title="Delete link"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </section>
 
             {/* Notes */}
             <section className="space-y-2">

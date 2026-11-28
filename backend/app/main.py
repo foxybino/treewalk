@@ -28,6 +28,7 @@ from .schemas import (
     LabelCreate,
     NoteCreate,
     PersonCreate,
+    PersonLinkCreate,
     PersonUpdate,
     QuickRelationRequest,
     SnapshotCreate,
@@ -675,6 +676,65 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if res.rowcount == 0:
                 raise HTTPException(status_code=404, detail="Note not found")
             repository.log_audit(conn, user.email, "delete", "note", note_id, "")
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+    @app.post("/api/persons/{person_id}/links", status_code=status.HTTP_201_CREATED)
+    def add_person_link(
+        person_id: str,
+        body: PersonLinkCreate,
+        user: AuthUser = Depends(require_editor),
+        s: Settings = Depends(get_settings),
+    ) -> dict[str, Any]:
+        url = body.url.strip()
+        if not (url.startswith("http://") or url.startswith("https://")):
+            raise HTTPException(
+                status_code=400,
+                detail="URL must start with http:// or https://",
+            )
+        with get_db(s) as conn:
+            if not conn.execute("SELECT 1 FROM persons WHERE id = ?", (person_id,)).fetchone():
+                raise HTTPException(status_code=404, detail="Person not found")
+            lid = repository.new_id("lnk_")
+            title = body.title.strip()
+            link_type = body.link_type.strip() or "Web Home"
+            conn.execute(
+                """
+                INSERT INTO person_links (id, person_id, url, title, link_type)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (lid, person_id, url, title, link_type),
+            )
+            repository.log_audit(
+                conn,
+                user.email,
+                "create",
+                "link",
+                lid,
+                title or url,
+                after={"person_id": person_id, "url": url, "title": title, "link_type": link_type},
+            )
+            return dict(conn.execute("SELECT * FROM person_links WHERE id = ?", (lid,)).fetchone())
+
+    @app.delete("/api/links/{link_id}", status_code=status.HTTP_204_NO_CONTENT)
+    def delete_person_link(
+        link_id: str,
+        user: AuthUser = Depends(require_editor),
+        s: Settings = Depends(get_settings),
+    ) -> Response:
+        with get_db(s) as conn:
+            row = conn.execute("SELECT * FROM person_links WHERE id = ?", (link_id,)).fetchone()
+            if not row:
+                raise HTTPException(status_code=404, detail="Link not found")
+            conn.execute("DELETE FROM person_links WHERE id = ?", (link_id,))
+            repository.log_audit(
+                conn,
+                user.email,
+                "delete",
+                "link",
+                link_id,
+                row["title"] or row["url"],
+                before={"url": row["url"], "title": row["title"], "link_type": row["link_type"]},
+            )
         return Response(status_code=status.HTTP_204_NO_CONTENT)
 
     # ------------------------------------------------------------------

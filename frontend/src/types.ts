@@ -113,6 +113,15 @@ export interface NoteRecord {
   created_at: string;
 }
 
+export interface PersonLinkRecord {
+  id: string;
+  person_id: string;
+  url: string;
+  title: string;
+  link_type: string;
+  created_at: string;
+}
+
 export interface MediaRecord {
   id: string;
   title: string;
@@ -157,6 +166,7 @@ export interface PersonDetail extends PersonSummary {
   alternate_names: AlternateName[];
   events: EventRecord[];
   notes: NoteRecord[];
+  links: PersonLinkRecord[];
   media: MediaRecord[];
   sources: SourceRecord[];
   parent_families: ParentFamily[];

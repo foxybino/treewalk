@@ -16,6 +16,7 @@ from typing import Any
 from .repository import log_audit, new_id
 
 GENEALOGY_TABLES_DELETE_ORDER = (
+    "person_links",
     "person_labels",
     "labels",
     "source_links",
@@ -45,6 +46,7 @@ GENEALOGY_TABLES_INSERT_ORDER = (
     "source_links",
     "labels",
     "person_labels",
+    "person_links",
 )
 
 

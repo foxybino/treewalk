@@ -304,6 +304,13 @@ def get_person_detail(conn: sqlite3.Connection, person_id: str) -> dict[str, Any
     ).fetchall()
     summary["notes"] = [dict(r) for r in note_rows]
 
+    # Links / URIs
+    link_rows = conn.execute(
+        "SELECT * FROM person_links WHERE person_id = ? ORDER BY created_at ASC",
+        (person_id,),
+    ).fetchall()
+    summary["links"] = [dict(r) for r in link_rows]
+
     # Media
     media_rows = conn.execute(
         """

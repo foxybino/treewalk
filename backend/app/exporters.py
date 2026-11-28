@@ -44,6 +44,7 @@ def _load_full_tree(conn: sqlite3.Connection) -> dict[str, Any]:
     ]
     sources = [dict(r) for r in conn.execute("SELECT * FROM sources ORDER BY created_at ASC").fetchall()]
     source_links = [dict(r) for r in conn.execute("SELECT * FROM source_links").fetchall()]
+    person_links = [dict(r) for r in conn.execute("SELECT * FROM person_links ORDER BY created_at ASC").fetchall()]
     tree_name_row = conn.execute(
         "SELECT value FROM tree_metadata WHERE key = 'tree_name'"
     ).fetchone()
@@ -59,6 +60,7 @@ def _load_full_tree(conn: sqlite3.Connection) -> dict[str, Any]:
         "media_links": media_links,
         "sources": sources,
         "source_links": source_links,
+        "person_links": person_links,
     }
 
 
@@ -107,6 +109,10 @@ def export_gedcom(conn: sqlite3.Connection, version: str = "5.5.1") -> str:
     for sl in data["source_links"]:
         sources_by_entity.setdefault((sl["entity_type"], sl["entity_id"]), []).append(sl)
 
+    links_by_p: dict[str, list[dict[str, Any]]] = {}
+    for lnk in data["person_links"]:
+        links_by_p.setdefault(lnk["person_id"], []).append(lnk)
+
     fams_by_p: dict[str, list[str]] = {}
     for f in data["families"]:
         for pid in (f["partner1_id"], f["partner2_id"]):
@@ -118,6 +124,10 @@ def export_gedcom(conn: sqlite3.Connection, version: str = "5.5.1") -> str:
     for fc in data["fam_children"]:
         famc_by_p.setdefault(fc["child_id"], []).append(fc["family_id"])
         children_by_f.setdefault(fc["family_id"], []).append(fc["child_id"])
+
+    links_by_p: dict[str, list[dict[str, Any]]] = {}
+    for lnk in data["person_links"]:
+        links_by_p.setdefault(lnk["person_id"], []).append(lnk)
 
     lines: list[str] = [
         "0 HEAD",
@@ -197,6 +207,8 @@ def export_gedcom(conn: sqlite3.Connection, version: str = "5.5.1") -> str:
                     lines.append(f"2 PAGE {sl['page']}")
         if p["familysearch_id"]:
             lines.append(f"1 {'EXID' if is_v7 else '_FID'} {p['familysearch_id']}")
+        for lnk in links_by_p.get(pid, []):
+            lines.append(f"1 WWW {lnk['url']}")
 
     # FAM records
     for f in data["families"]:
@@ -318,6 +330,10 @@ def export_gramps_xml(conn: sqlite3.Connection) -> str:
         famc_by_p.setdefault(fc["child_id"], []).append(fc["family_id"])
         children_by_f.setdefault(fc["family_id"], []).append(fc["child_id"])
 
+    links_by_p: dict[str, list[dict[str, Any]]] = {}
+    for lnk in data["person_links"]:
+        links_by_p.setdefault(lnk["person_id"], []).append(lnk)
+
     for idx, p in enumerate(data["persons"]):
         pid = p["id"]
         p_el = ET.SubElement(
@@ -342,6 +358,11 @@ def export_gramps_xml(conn: sqlite3.Connection) -> str:
             ET.SubElement(p_el, f"{{{ns}}}childof", {"hlink": f_handles[fid]})
         for fid in fams_by_p.get(pid, []):
             ET.SubElement(p_el, f"{{{ns}}}parentin", {"hlink": f_handles[fid]})
+        for lnk in links_by_p.get(pid, []):
+            attrs = {"href": lnk["url"], "type": lnk["link_type"] or "Web Home"}
+            if lnk["title"]:
+                attrs["description"] = lnk["title"]
+            ET.SubElement(p_el, f"{{{ns}}}url", attrs)
 
     for idx, f in enumerate(data["families"]):
         fid = f["id"]
