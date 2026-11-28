@@ -2,9 +2,7 @@
 
 from __future__ import annotations
 
-import mimetypes
 from contextlib import asynccontextmanager
-from pathlib import Path
 from typing import Any
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Response, UploadFile, status
@@ -36,6 +34,43 @@ from .schemas import (
     UserPreassignCreate,
     UserRoleUpdate,
 )
+
+SAFE_IMAGE_MIMES = {"image/jpeg", "image/png", "image/gif", "image/webp"}
+SAFE_SERVE_MIMES = SAFE_IMAGE_MIMES | {"application/pdf"}
+UPLOAD_CHUNK_SIZE = 64 * 1024
+
+
+def _sniff_media_type(data: bytes) -> tuple[str, str] | None:
+    """Detect and validate media MIME type & canonical extension strictly from magic bytes."""
+    if data.startswith(b"\xff\xd8\xff"):
+        return ("image/jpeg", ".jpg")
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return ("image/png", ".png")
+    if data.startswith((b"GIF87a", b"GIF89a")):
+        return ("image/gif", ".gif")
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return ("image/webp", ".webp")
+    if data.startswith(b"%PDF-"):
+        return ("application/pdf", ".pdf")
+    return None
+
+
+async def _read_upload_limited(upload: UploadFile, max_bytes: int) -> bytes:
+    """Stream an UploadFile in chunks and abort immediately if it exceeds max_bytes."""
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = await upload.read(UPLOAD_CHUNK_SIZE)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            raise HTTPException(
+                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                detail=f"Uploaded file exceeds size limit ({max_bytes // (1024 * 1024)} MB).",
+            )
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -937,12 +972,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         user: AuthUser = Depends(require_editor),
         s: Settings = Depends(get_settings),
     ) -> dict[str, Any]:
-        payload = await file.read()
-        if len(payload) > s.max_upload_mb * 1024 * 1024:
-            raise HTTPException(status_code=413, detail="Uploaded file exceeds size limit")
-        ext = Path(file.filename or "photo.jpg").suffix.lower() or ".jpg"
-        if ext not in (".jpg", ".jpeg", ".png", ".gif", ".webp", ".pdf"):
-            raise HTTPException(status_code=400, detail="Unsupported media file type")
+        max_bytes = s.max_upload_mb * 1024 * 1024
+        payload = await _read_upload_limited(file, max_bytes)
+        detected = _sniff_media_type(payload)
+        if detected is None:
+            raise HTTPException(
+                status_code=400,
+                detail="Unsupported or invalid media file. Allowed formats: JPEG, PNG, GIF, WebP, PDF.",
+            )
+        mime, ext = detected
 
         with get_db(s) as conn:
             if not conn.execute("SELECT 1 FROM persons WHERE id = ?", (person_id,)).fetchone():
@@ -952,7 +990,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             s.media_dir.mkdir(parents=True, exist_ok=True)
             dst = s.media_dir / stored
             dst.write_bytes(payload)
-            mime = file.content_type or mimetypes.guess_type(stored)[0] or "application/octet-stream"
 
             conn.execute(
                 """
@@ -994,10 +1031,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             fpath = (s.media_dir / row["filename"]).resolve()
             if not str(fpath).startswith(str(s.media_dir.resolve())) or not fpath.is_file():
                 raise HTTPException(status_code=404, detail="Media file missing on disk")
+            stored_mime = (row["mime_type"] or "").lower()
+            serve_mime = stored_mime if stored_mime in SAFE_SERVE_MIMES else "application/octet-stream"
+            headers = {
+                "Cache-Control": "private, max-age=86400",
+                "X-Content-Type-Options": "nosniff",
+                "Content-Security-Policy": "default-src 'none'; sandbox",
+            }
+            if serve_mime not in SAFE_IMAGE_MIMES:
+                headers["Content-Disposition"] = f'attachment; filename="{fpath.name}"'
             return FileResponse(
                 path=fpath,
-                media_type=row["mime_type"] or "application/octet-stream",
-                headers={"Cache-Control": "private, max-age=86400"},
+                media_type=serve_mime,
+                headers=headers,
             )
 
     # ------------------------------------------------------------------
@@ -1010,9 +1056,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         user: AuthUser = Depends(require_admin),
         s: Settings = Depends(get_settings),
     ) -> dict[str, Any]:
-        payload = await file.read()
-        if len(payload) > s.max_upload_mb * 1024 * 1024:
-            raise HTTPException(status_code=413, detail="Import archive exceeds size limit")
+        payload = await _read_upload_limited(file, s.max_upload_mb * 1024 * 1024)
         try:
             with get_db(s) as conn:
                 existing_people = conn.execute("SELECT COUNT(*) FROM persons").fetchone()[0]

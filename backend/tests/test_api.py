@@ -60,7 +60,13 @@ SAMPLE_GEDCOM = (
 )
 
 
-def _make_settings(tmp_path: Path, auth_mode: str = "headers", member_can_edit: bool = False) -> Settings:
+def _make_settings(
+    tmp_path: Path,
+    auth_mode: str = "headers",
+    member_can_edit: bool = False,
+    proxy_secret: str = "",
+    max_upload_mb: int = 50,
+) -> Settings:
     return Settings(
         data_dir=tmp_path / "data",
         db_path=tmp_path / "data" / "treewalk.db",
@@ -68,12 +74,13 @@ def _make_settings(tmp_path: Path, auth_mode: str = "headers", member_can_edit: 
         static_dir=tmp_path / "no_static",
         migrations_dir=Path(__file__).resolve().parents[1] / "migrations",
         auth_mode=auth_mode,
+        proxy_secret=proxy_secret,
         member_can_edit=member_can_edit,
         dev_email="dev@example.com",
         dev_roles="founder,admin",
         site_url="https://tree.example.com",
         tree_name="Test Tree",
-        max_upload_mb=50,
+        max_upload_mb=max_upload_mb,
     )
 
 
@@ -449,5 +456,72 @@ def test_person_links_and_gedcom_gramps_export(client: TestClient):
     # Delete link
     assert client.delete(f"/api/links/{re_detail['links'][0]['id']}", headers=ADMIN_HEADERS).status_code == 204
     assert link_id != ""
+
+
+def test_security_proxy_secret_media_sniffing_and_zip_limits(tmp_path: Path):
+    from app.importers.bundle import _safe_extract_zip
+
+    # 1. Shared proxy secret prevents forged X-Auth-Roles headers
+    secret_app = create_app(_make_settings(tmp_path / "sec", proxy_secret="s3cr3t-token", max_upload_mb=1))
+    with TestClient(secret_app) as sc:
+        assert sc.get("/api/auth/me", headers=ADMIN_HEADERS).status_code == 403
+        ok_headers = {**ADMIN_HEADERS, "X-Treewalk-Proxy-Secret": "s3cr3t-token"}
+        assert sc.get("/api/auth/me", headers=ok_headers).status_code == 200
+
+        p = sc.post(
+            "/api/persons",
+            headers=ok_headers,
+            json={"given_name": "Test", "surname": "User"},
+        ).json()
+
+        # 2. Reject HTML disguised as .jpg with Content-Type: text/html
+        xss = sc.post(
+            f"/api/persons/{p['id']}/media",
+            headers=ok_headers,
+            files={"file": ("evil.jpg", b"<html><script>alert(1)</script></html>", "text/html")},
+        )
+        assert xss.status_code == 400
+
+        # Valid JPEG ignores spoofed text/html MIME and serves with nosniff + sandbox CSP
+        good_jpg = sc.post(
+            f"/api/persons/{p['id']}/media",
+            headers=ok_headers,
+            files={"file": ("photo.jpg", b"\xff\xd8\xff\xe0\x00\x10JFIF", "text/html")},
+        )
+        assert good_jpg.status_code == 201
+        assert good_jpg.json()["mime_type"] == "image/jpeg"
+        served = sc.get(good_jpg.json()["file_url"], headers=ok_headers)
+        assert served.status_code == 200
+        assert served.headers["content-type"].startswith("image/jpeg")
+        assert served.headers["x-content-type-options"] == "nosniff"
+        assert "sandbox" in served.headers["content-security-policy"]
+
+        # PDF serves as attachment
+        good_pdf = sc.post(
+            f"/api/persons/{p['id']}/media",
+            headers=ok_headers,
+            files={"file": ("doc.pdf", b"%PDF-1.7\n%test", "application/pdf")},
+        )
+        assert good_pdf.status_code == 201
+        served_pdf = sc.get(good_pdf.json()["file_url"], headers=ok_headers)
+        assert "attachment" in served_pdf.headers.get("content-disposition", "")
+
+        # 3. Streaming upload size cap returns 413
+        too_big = sc.post(
+            f"/api/persons/{p['id']}/media",
+            headers=ok_headers,
+            files={"file": ("huge.jpg", b"\xff\xd8\xff" + b"0" * (1024 * 1024 + 10), "image/jpeg")},
+        )
+        assert too_big.status_code == 413
+
+    # 4. ZIP extraction enforces total extracted size & member count caps
+    zpath = tmp_path / "bomb.zip"
+    with zipfile.ZipFile(zpath, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("big.txt", b"A" * 5000)
+    with pytest.raises(ValueError, match="extracted size limit|per-file"):
+        _safe_extract_zip(zpath, tmp_path / "out1", max_member_bytes=1024, max_total_bytes=2048)
+    with pytest.raises(ValueError, match="file count"):
+        _safe_extract_zip(zpath, tmp_path / "out2", max_members=0)
+
 
 

@@ -5,7 +5,7 @@ services:
     container_name: treewalk
     restart: unless-stopped
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     environment:
       TREEWALK_DATA_DIR: /data
       TREEWALK_AUTH_MODE: ${TREEWALK_AUTH_MODE:-headers}

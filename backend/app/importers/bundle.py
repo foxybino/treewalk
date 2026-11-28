@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+import stat
 import tempfile
 import zipfile
 from pathlib import Path
@@ -11,10 +12,24 @@ from typing import Any
 from .gedcom import import_gedcom
 from .mftpkg import import_mftpkg
 
+MAX_ZIP_MEMBERS = 2000
+MAX_MEMBER_BYTES = 100 * 1024 * 1024        # 100 MB per extracted file
+MAX_TOTAL_EXTRACTED_BYTES = 250 * 1024 * 1024  # 250 MB total uncompressed
+CHUNK_SIZE = 64 * 1024
 
-def _safe_extract_zip(zip_path: Path, dest_dir: Path) -> None:
-    """Safely extract zip contents preventing path traversal (Zip Slip)."""
+
+def _safe_extract_zip(
+    zip_path: Path,
+    dest_dir: Path,
+    max_members: int = MAX_ZIP_MEMBERS,
+    max_member_bytes: int = MAX_MEMBER_BYTES,
+    max_total_bytes: int = MAX_TOTAL_EXTRACTED_BYTES,
+) -> None:
+    """Safely extract zip contents preventing path traversal (Zip Slip), symlinks, and ZIP bombs."""
     dest_resolved = dest_dir.resolve()
+    extracted_count = 0
+    total_bytes = 0
+
     with zipfile.ZipFile(zip_path, "r") as zf:
         for member in zf.infolist():
             if member.is_dir():
@@ -22,12 +37,43 @@ def _safe_extract_zip(zip_path: Path, dest_dir: Path) -> None:
             # Ignore macOS AppleDouble junk
             if "__MACOSX" in member.filename or Path(member.filename).name.startswith("._"):
                 continue
+
+            # Reject symlinks inside zip archives
+            unix_mode = member.external_attr >> 16
+            if stat.S_ISLNK(unix_mode):
+                raise ValueError(f"Symlinks are not permitted in import archives: {member.filename}")
+
+            extracted_count += 1
+            if extracted_count > max_members:
+                raise ValueError(f"Archive exceeds maximum allowed file count ({max_members}).")
+
+            if member.file_size > max_member_bytes:
+                raise ValueError(
+                    f"Archive member '{member.filename}' exceeds per-file size limit."
+                )
+
             target = (dest_dir / member.filename).resolve()
-            if not str(target).startswith(str(dest_resolved)):
+            if not str(target).startswith(str(dest_resolved) + "/") and target != dest_resolved:
                 raise ValueError(f"Unsafe zip member path: {member.filename}")
+
             target.parent.mkdir(parents=True, exist_ok=True)
+            member_written = 0
             with zf.open(member) as src, open(target, "wb") as dst:
-                dst.write(src.read())
+                while True:
+                    chunk = src.read(CHUNK_SIZE)
+                    if not chunk:
+                        break
+                    member_written += len(chunk)
+                    total_bytes += len(chunk)
+                    if member_written > max_member_bytes:
+                        raise ValueError(
+                            f"Archive member '{member.filename}' exceeded per-file extracted size limit."
+                        )
+                    if total_bytes > max_total_bytes:
+                        raise ValueError(
+                            "Archive exceeded maximum total extracted size limit."
+                        )
+                    dst.write(chunk)
 
 
 def import_uploaded_bytes(

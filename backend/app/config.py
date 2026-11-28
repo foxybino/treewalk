@@ -22,6 +22,7 @@ class Settings:
     static_dir: Path
     migrations_dir: Path
     auth_mode: str  # "headers" (production RBAC forward-auth) or "dev" (local dev)
+    proxy_secret: str
     member_can_edit: bool
     dev_email: str
     dev_roles: str
@@ -51,6 +52,7 @@ def get_settings() -> Settings:
         static_dir=static_dir,
         migrations_dir=migrations_dir,
         auth_mode=auth_mode,
+        proxy_secret=os.environ.get("TREEWALK_PROXY_SECRET", "").strip(),
         member_can_edit=_env_bool("TREEWALK_MEMBER_CAN_EDIT", False),
         dev_email=os.environ.get("TREEWALK_DEV_EMAIL", "dev@example.com"),
         dev_roles=os.environ.get("TREEWALK_DEV_ROLES", "founder,admin"),

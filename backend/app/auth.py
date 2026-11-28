@@ -14,6 +14,7 @@ Layer 2 (Treewalk internal RBAC stored in `app_users`):
 
 from __future__ import annotations
 
+import hmac
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
@@ -124,6 +125,13 @@ def resolve_user(request: Request, settings: Settings) -> AuthUser:
             request, ("x-auth-user", "x-auth-request-preferred-username")
         ) or email.split("@")[0]
     else:
+        if settings.proxy_secret:
+            supplied_secret = request.headers.get("x-treewalk-proxy-secret", "").strip()
+            if not hmac.compare_digest(supplied_secret, settings.proxy_secret):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Invalid or missing reverse-proxy shared secret.",
+                )
         email = _first_header(
             request,
             (
