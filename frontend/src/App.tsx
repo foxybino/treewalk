@@ -12,6 +12,7 @@ import {
   Settings,
   Shield,
   TreePine,
+  UserPlus,
   Users,
   X,
 } from 'lucide-react';
@@ -45,9 +46,22 @@ export function App() {
   const [quickQ, setQuickQ] = useState('');
   const [quickResults, setQuickResults] = useState<PersonSummary[]>([]);
 
-  // Upper-right hamburger menu
+  // Upper-right hamburger menu & global Add New Person modal
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const [showAddPerson, setShowAddPerson] = useState(false);
+  const [addPersonError, setAddPersonError] = useState('');
+  const [newPersonForm, setNewPersonForm] = useState({
+    given_name: '',
+    middle_name: '',
+    surname: '',
+    sex: 'U',
+    birth_date: '',
+    birth_place: '',
+    death_date: '',
+    death_place: '',
+    is_living: false,
+  });
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -120,7 +134,32 @@ export function App() {
 
   const handleMutated = () => {
     setRefreshKey((k) => k + 1);
-    loadAll(rootId, depths.ancestors, depths.descendants);
+    loadAll(rootId, depths.ancestors, depths.descendants, fullTree);
+  };
+
+  const handleCreatePerson = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAddPersonError('');
+    try {
+      const created = await api.createPerson(newPersonForm);
+      setShowAddPerson(false);
+      setNewPersonForm({
+        given_name: '',
+        middle_name: '',
+        surname: '',
+        sex: 'U',
+        birth_date: '',
+        birth_place: '',
+        death_date: '',
+        death_place: '',
+        is_living: false,
+      });
+      setRefreshKey((k) => k + 1);
+      await loadAll(rootId, depths.ancestors, depths.descendants, fullTree);
+      setSelectedPersonId(created.id);
+    } catch (err) {
+      setAddPersonError(err instanceof Error ? err.message : 'Failed to create person');
+    }
   };
 
   if (authError) {
@@ -298,6 +337,19 @@ export function App() {
                     <div className="text-[11px] text-stone-500 truncate">{user.email}</div>
                   </div>
                   <div className="py-1">
+                    {user.can_edit && (
+                      <button
+                        onClick={() => {
+                          setAddPersonError('');
+                          setShowAddPerson(true);
+                          setMenuOpen(false);
+                        }}
+                        className="w-full flex items-center gap-2.5 px-3.5 py-2.5 text-sm text-left text-forest-700 font-medium hover:bg-forest-50 transition"
+                      >
+                        <UserPlus className="w-4 h-4 shrink-0" />
+                        Add New Person
+                      </button>
+                    )}
                     <button
                       onClick={() => {
                         setTab('data');
@@ -409,6 +461,112 @@ export function App() {
         onFocusInTree={handleFocusInTree}
         onMutated={handleMutated}
       />
+
+      {/* Global Add New Person Modal (for Editors and above) */}
+      {showAddPerson && user.can_edit && (
+        <div
+          className="fixed inset-0 z-50 bg-black/40 flex items-center justify-center p-4"
+          onClick={() => setShowAddPerson(false)}
+        >
+          <form
+            onSubmit={handleCreatePerson}
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white rounded-2xl border border-stoneborder shadow-xl max-w-md w-full p-6 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-serif text-xl font-bold text-ink">Add New Person</h3>
+              <button
+                type="button"
+                onClick={() => setShowAddPerson(false)}
+                className="p-1 text-stone-500 hover:text-ink"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            {addPersonError && (
+              <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-700 text-xs">
+                {addPersonError}
+              </div>
+            )}
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <input
+                required
+                placeholder="Given name"
+                value={newPersonForm.given_name}
+                onChange={(e) => setNewPersonForm({ ...newPersonForm, given_name: e.target.value })}
+                className="text-base sm:text-sm border border-stoneborder rounded-lg px-3 py-2"
+              />
+              <input
+                placeholder="Middle name"
+                value={newPersonForm.middle_name}
+                onChange={(e) => setNewPersonForm({ ...newPersonForm, middle_name: e.target.value })}
+                className="text-base sm:text-sm border border-stoneborder rounded-lg px-3 py-2"
+              />
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <input
+                placeholder="Surname"
+                value={newPersonForm.surname}
+                onChange={(e) => setNewPersonForm({ ...newPersonForm, surname: e.target.value })}
+                className="text-base sm:text-sm border border-stoneborder rounded-lg px-3 py-2"
+              />
+              <select
+                value={newPersonForm.sex}
+                onChange={(e) => setNewPersonForm({ ...newPersonForm, sex: e.target.value })}
+                className="text-base sm:text-sm border border-stoneborder rounded-lg px-3 py-2 bg-white"
+              >
+                <option value="U">Sex: Unknown</option>
+                <option value="M">Male</option>
+                <option value="F">Female</option>
+                <option value="X">Other</option>
+              </select>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <input
+                placeholder="Birth date (e.g. 1954)"
+                value={newPersonForm.birth_date}
+                onChange={(e) => setNewPersonForm({ ...newPersonForm, birth_date: e.target.value })}
+                className="text-base sm:text-sm border border-stoneborder rounded-lg px-3 py-2"
+              />
+              <input
+                placeholder="Birth place"
+                value={newPersonForm.birth_place}
+                onChange={(e) => setNewPersonForm({ ...newPersonForm, birth_place: e.target.value })}
+                className="text-base sm:text-sm border border-stoneborder rounded-lg px-3 py-2"
+              />
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <input
+                placeholder="Death date (optional)"
+                value={newPersonForm.death_date}
+                onChange={(e) => setNewPersonForm({ ...newPersonForm, death_date: e.target.value })}
+                className="text-base sm:text-sm border border-stoneborder rounded-lg px-3 py-2"
+              />
+              <input
+                placeholder="Death place (optional)"
+                value={newPersonForm.death_place}
+                onChange={(e) => setNewPersonForm({ ...newPersonForm, death_place: e.target.value })}
+                className="text-base sm:text-sm border border-stoneborder rounded-lg px-3 py-2"
+              />
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowAddPerson(false)}
+                className="px-4 py-2 rounded-lg border border-stoneborder text-sm"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="px-4 py-2 rounded-lg bg-forest-600 text-white text-sm font-medium hover:bg-forest-700"
+              >
+                Create Person
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }
