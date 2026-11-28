@@ -37,7 +37,6 @@ export function App() {
   const [stats, setStats] = useState<TreeStats | null>(null);
   const [graph, setGraph] = useState<TreeGraph>({ root_id: null, persons: {}, families: [] });
   const [rootId, setRootId] = useState<string | null>(null);
-  const [depths, setDepths] = useState({ ancestors: 3, descendants: 2 });
   const [fullTree, setFullTree] = useState(false);
   const [expandedIds, setExpandedIds] = useState<string[]>([]);
   const [selectedPersonId, setSelectedPersonId] = useState<string | null>(null);
@@ -87,14 +86,12 @@ export function App() {
   const loadAll = useCallback(
     async (
       targetRoot?: string | null,
-      anc = depths.ancestors,
-      desc = depths.descendants,
-      isFull = fullTree,
-      expIds = expandedIds,
+      isFull = false,
+      expIds: string[] = [],
     ) => {
       const [s, g] = await Promise.all([
         api.stats(),
-        api.getTree(targetRoot, anc, desc, isFull, expIds),
+        api.getTree(targetRoot, 2, 2, isFull, expIds),
       ]);
       setStats(s);
       setGraph(g);
@@ -102,7 +99,7 @@ export function App() {
         setRootId(g.root_id);
       }
     },
-    [depths.ancestors, depths.descendants, fullTree, expandedIds],
+    [],
   );
 
   useEffect(() => {
@@ -135,18 +132,18 @@ export function App() {
     setRootId(id);
     setExpandedIds([]);
     setTab('tree');
-    loadAll(id, depths.ancestors, depths.descendants, fullTree, []);
+    loadAll(id, fullTree, []);
   };
 
   const handleExpandPerson = (personId: string) => {
     const next = expandedIds.includes(personId) ? expandedIds : [...expandedIds, personId];
     setExpandedIds(next);
-    loadAll(rootId, depths.ancestors, depths.descendants, false, next);
+    loadAll(rootId, false, next);
   };
 
   const handleMutated = () => {
     setRefreshKey((k) => k + 1);
-    loadAll(rootId, depths.ancestors, depths.descendants, fullTree);
+    loadAll(rootId, fullTree, expandedIds);
   };
 
   const handleCreatePerson = async (e: React.FormEvent) => {
@@ -167,7 +164,7 @@ export function App() {
         is_living: false,
       });
       setRefreshKey((k) => k + 1);
-      await loadAll(rootId, depths.ancestors, depths.descendants, fullTree);
+      await loadAll(rootId, fullTree, expandedIds);
       setSelectedPersonId(created.id);
     } catch (err) {
       setAddPersonError(err instanceof Error ? err.message : 'Failed to create person');
@@ -235,7 +232,8 @@ export function App() {
                   await api.resetDemo();
                   setSelectedPersonId(null);
                   setRootId(null);
-                  await loadAll(null, depths.ancestors, depths.descendants, fullTree);
+                  setExpandedIds([]);
+                  await loadAll(null, fullTree, []);
                   setRefreshKey((k) => k + 1);
                 }}
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-amber-300 bg-white text-amber-900 font-medium hover:bg-amber-100"
@@ -422,17 +420,11 @@ export function App() {
           <TreeCanvas
             graph={graph}
             selectedPersonId={selectedPersonId}
-            ancestorsDepth={depths.ancestors}
-            descendantsDepth={depths.descendants}
             fullTree={fullTree}
             onToggleFullTree={(nextFull) => {
               setFullTree(nextFull);
               setExpandedIds([]);
-              loadAll(rootId, depths.ancestors, depths.descendants, nextFull, []);
-            }}
-            onChangeDepth={(anc, desc) => {
-              setDepths({ ancestors: anc, descendants: desc });
-              loadAll(rootId, anc, desc, fullTree, expandedIds);
+              loadAll(rootId, nextFull, []);
             }}
             onExpandPerson={handleExpandPerson}
             onSelectPerson={setSelectedPersonId}

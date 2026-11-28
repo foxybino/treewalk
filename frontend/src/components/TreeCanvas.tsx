@@ -7,11 +7,8 @@ import { Avatar } from './Avatar';
 interface Props {
   graph: TreeGraph;
   selectedPersonId: string | null;
-  ancestorsDepth: number;
-  descendantsDepth: number;
   fullTree: boolean;
   onToggleFullTree: (full: boolean) => void;
-  onChangeDepth: (ancestors: number, descendants: number) => void;
   onExpandPerson: (personId: string) => void;
   onSelectPerson: (personId: string) => void;
   onFocusPerson: (personId: string) => void;
@@ -40,11 +37,8 @@ const V_GAP = 84;
 export function TreeCanvas({
   graph,
   selectedPersonId,
-  ancestorsDepth,
-  descendantsDepth,
   fullTree,
   onToggleFullTree,
-  onChangeDepth,
   onExpandPerson,
   onSelectPerson,
   onFocusPerson,
@@ -454,17 +448,17 @@ export function TreeCanvas({
           <button
             type="button"
             onClick={() => onToggleFullTree(false)}
-            className={`px-2 py-1 rounded-md text-xs font-medium transition ${
+            className={`px-2.5 py-1 rounded-md text-xs font-medium transition ${
               !fullTree ? 'bg-white text-forest-700 shadow-sm' : 'text-stone-600 hover:text-ink'
             }`}
-            title="Show ancestors and descendants around the focused person"
+            title="Focused view around the selected person — click ··· to expand branches"
           >
             Focused
           </button>
           <button
             type="button"
             onClick={() => onToggleFullTree(true)}
-            className={`px-2 py-1 rounded-md text-xs font-medium transition ${
+            className={`px-2.5 py-1 rounded-md text-xs font-medium transition ${
               fullTree ? 'bg-white text-forest-700 shadow-sm' : 'text-stone-600 hover:text-ink'
             }`}
             title="Show every person in the entire family tree"
@@ -472,42 +466,6 @@ export function TreeCanvas({
             Full Tree
           </button>
         </div>
-        {!fullTree && (
-          <>
-            <div className="w-px h-4 bg-stoneborder" />
-            <div
-              className="flex items-center gap-1 text-xs text-stone-600"
-              title="Generations of ancestors shown above the focused person"
-            >
-              <span className="font-medium">Ancestors</span>
-              <select
-                value={ancestorsDepth}
-                onChange={(e) => onChangeDepth(Number(e.target.value), descendantsDepth)}
-                className="border border-stoneborder rounded-md px-1.5 py-1 bg-parchment text-ink font-medium text-xs"
-              >
-                {[1, 2, 3, 4, 5, 6].map((n) => (
-                  <option key={n} value={n}>{n}</option>
-                ))}
-              </select>
-            </div>
-            <div className="w-px h-4 bg-stoneborder" />
-            <div
-              className="flex items-center gap-1 text-xs text-stone-600"
-              title="Generations of descendants shown below the focused person"
-            >
-              <span className="font-medium">Descendants</span>
-              <select
-                value={descendantsDepth}
-                onChange={(e) => onChangeDepth(ancestorsDepth, Number(e.target.value))}
-                className="border border-stoneborder rounded-md px-1.5 py-1 bg-parchment text-ink font-medium text-xs"
-              >
-                {[1, 2, 3, 4, 5].map((n) => (
-                  <option key={n} value={n}>{n}</option>
-                ))}
-              </select>
-            </div>
-          </>
-        )}
         <div className="w-px h-4 bg-stoneborder" />
         <button
           onClick={() => setZoom((z) => Math.max(0.35, Number((z - 0.15).toFixed(2))))}
