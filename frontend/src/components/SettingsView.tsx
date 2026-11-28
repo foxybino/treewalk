@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Crown, Shield, UserPlus, Users } from 'lucide-react';
+import { Check, Crown, RefreshCw, Shield, UserPlus, Users } from 'lucide-react';
 import { api } from '../api';
 import type { AppRole, AppUserRecord, AuthUser, TreeStats } from '../types';
 
@@ -183,9 +183,20 @@ export function SettingsView({ user, stats, onUpdated }: Props) {
             <Users className="w-4 h-4 text-forest-600" />
             <h3 className="font-serif text-lg font-semibold text-ink">Users ({users.length})</h3>
           </div>
-          <span className="text-xs text-stone-500">
-            Signed in as <strong>{user.email}</strong>
-          </span>
+          <div className="flex items-center gap-3">
+            <span className="text-xs text-stone-500 hidden sm:inline">
+              Signed in as <strong>{user.email}</strong>
+            </span>
+            <button
+              type="button"
+              onClick={loadUsers}
+              disabled={loading}
+              className="inline-flex items-center gap-1 text-xs px-2.5 py-1.5 rounded-lg border border-stoneborder bg-parchment hover:bg-stone-100 text-stone-700 disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+              Refresh
+            </button>
+          </div>
         </div>
 
         {loading ? (

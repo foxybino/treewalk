@@ -14,11 +14,25 @@ import type {
   TreeStats,
 } from './types';
 
-async function request<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
-    credentials: 'same-origin',
-    ...init,
-  });
+async function request<T>(url: string, init?: RequestInit, timeoutMs = 15000): Promise<T> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      credentials: 'same-origin',
+      cache: 'no-store',
+      signal: controller.signal,
+      ...init,
+    });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new Error('Request timed out. Please try again.');
+    }
+    throw err;
+  } finally {
+    window.clearTimeout(timer);
+  }
   if (!res.ok) {
     let message = `Request failed (${res.status})`;
     try {
@@ -30,6 +44,10 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
     throw new Error(message);
   }
   if (res.status === 204) return undefined as T;
+  const ct = res.headers.get('content-type') || '';
+  if (!ct.includes('application/json')) {
+    throw new Error('Unexpected response from server (session may have expired — try refreshing).');
+  }
   return res.json() as Promise<T>;
 }
 
@@ -156,10 +174,11 @@ export const api = {
     const fd = new FormData();
     fd.append('file', file);
     fd.append('replace', String(replace));
-    return request<{ format: string; counts: Record<string, number> }>('/api/import', {
-      method: 'POST',
-      body: fd,
-    });
+    return request<{ format: string; counts: Record<string, number> }>(
+      '/api/import',
+      { method: 'POST', body: fd },
+      120000,
+    );
   },
 
   updateSettings: (payload: { tree_name: string; root_person_id?: string | null }) =>

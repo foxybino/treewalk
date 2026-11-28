@@ -15,6 +15,7 @@ Layer 2 (Treewalk internal RBAC stored in `app_users`):
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import datetime, timezone
 
 from fastapi import Depends, HTTPException, Request, status
 
@@ -69,23 +70,37 @@ def _sync_and_get_app_role(
     display_name: str,
     homelab_roles: tuple[str, ...],
 ) -> str:
-    """Upsert user's last_seen_at/homelab_roles and return their stored internal app_role."""
+    """Return user's stored internal app_role, writing only on first login, role change, or >5m elapsed."""
     roles_csv = ",".join(homelab_roles)
     with get_db(settings) as conn:
         row = conn.execute(
-            "SELECT app_role FROM app_users WHERE email = ?", (email,)
+            "SELECT app_role, display_name, homelab_roles, last_seen_at FROM app_users WHERE email = ?",
+            (email,),
         ).fetchone()
         if row:
-            conn.execute(
-                """
-                UPDATE app_users
-                SET display_name = CASE WHEN ? != '' THEN ? ELSE display_name END,
-                    homelab_roles = ?,
-                    last_seen_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
-                WHERE email = ?
-                """,
-                (display_name, display_name, roles_csv, email),
+            needs_update = row["homelab_roles"] != roles_csv or (
+                display_name and row["display_name"] != display_name
             )
+            if not needs_update and row["last_seen_at"]:
+                try:
+                    last = datetime.strptime(
+                        row["last_seen_at"], "%Y-%m-%dT%H:%M:%SZ"
+                    ).replace(tzinfo=timezone.utc)
+                    if (datetime.now(timezone.utc) - last).total_seconds() > 300:
+                        needs_update = True
+                except ValueError:
+                    needs_update = True
+            if needs_update:
+                conn.execute(
+                    """
+                    UPDATE app_users
+                    SET display_name = CASE WHEN ? != '' THEN ? ELSE display_name END,
+                        homelab_roles = ?,
+                        last_seen_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+                    WHERE email = ?
+                    """,
+                    (display_name, display_name, roles_csv, email),
+                )
             return row["app_role"]
         conn.execute(
             """
