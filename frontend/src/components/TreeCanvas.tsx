@@ -45,7 +45,31 @@ export function TreeCanvas({
 }: Props) {
   const [zoom, setZoom] = useState(0.95);
   const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [offsets, setOffsets] = useState<Record<string, { dx: number; dy: number }>>(() => {
+    try {
+      const saved = localStorage.getItem('treewalk_node_offsets');
+      return saved ? (JSON.parse(saved) as Record<string, { dx: number; dy: number }>) : {};
+    } catch {
+      return {};
+    }
+  });
+  const [draggingNodeId, setDraggingNodeId] = useState<string | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const nodeDragRef = useRef<{
+    nodeId: string | null;
+    moved: boolean;
+    startX: number;
+    startY: number;
+    origDx: number;
+    origDy: number;
+  }>({
+    nodeId: null,
+    moved: false,
+    startX: 0,
+    startY: 0,
+    origDx: 0,
+    origDy: 0,
+  });
   const dragRef = useRef<{
     dragging: boolean;
     moved: boolean;
@@ -61,6 +85,18 @@ export function TreeCanvas({
     origX: 0,
     origY: 0,
   });
+
+  const updateOffset = (nodeId: string, dx: number, dy: number) => {
+    setOffsets((prev) => {
+      const next = { ...prev, [nodeId]: { dx, dy } };
+      try {
+        localStorage.setItem('treewalk_node_offsets', JSON.stringify(next));
+      } catch {
+        // ignore storage quota errors
+      }
+      return next;
+    });
+  };
   const pinchRef = useRef<{
     active: boolean;
     startDist: number;
@@ -225,7 +261,8 @@ export function TreeCanvas({
       const startX = -rowWidth / 2;
       const y = gen * (CARD_H + V_GAP);
       ordered.forEach((pid, idx) => {
-        pos.set(pid, { x: startX + idx * (CARD_W + H_GAP), y, gen });
+        const off = offsets[pid] || { dx: 0, dy: 0 };
+        pos.set(pid, { x: startX + idx * (CARD_W + H_GAP) + off.dx, y: y + off.dy, gen });
       });
     }
 
@@ -302,10 +339,24 @@ export function TreeCanvas({
       edges: edgeLines,
       bounds: { minX, maxX, minY, maxY },
     };
-  }, [graph, fullTree]);
+  }, [graph, fullTree, offsets]);
+
+  const startNodeDrag = (nodeId: string, clientX: number, clientY: number) => {
+    const cur = offsets[nodeId] || { dx: 0, dy: 0 };
+    nodeDragRef.current = {
+      nodeId,
+      moved: false,
+      startX: clientX,
+      startY: clientY,
+      origDx: cur.dx,
+      origDy: cur.dy,
+    };
+    setDraggingNodeId(nodeId);
+  };
 
   const handleMouseDown = (e: React.MouseEvent) => {
     if ((e.target as HTMLElement).closest('button, select')) return;
+    if (nodeDragRef.current.nodeId) return;
     dragRef.current = {
       dragging: true,
       moved: false,
@@ -317,6 +368,21 @@ export function TreeCanvas({
   };
 
   const handleMouseMove = (e: React.MouseEvent) => {
+    if (nodeDragRef.current.nodeId) {
+      const dxScreen = e.clientX - nodeDragRef.current.startX;
+      const dyScreen = e.clientY - nodeDragRef.current.startY;
+      if (Math.abs(dxScreen) > 5 || Math.abs(dyScreen) > 5) {
+        nodeDragRef.current.moved = true;
+      }
+      if (nodeDragRef.current.moved) {
+        updateOffset(
+          nodeDragRef.current.nodeId,
+          nodeDragRef.current.origDx + dxScreen / zoom,
+          nodeDragRef.current.origDy + dyScreen / zoom,
+        );
+      }
+      return;
+    }
     if (!dragRef.current.dragging) return;
     const dx = e.clientX - dragRef.current.startX;
     const dy = e.clientY - dragRef.current.startY;
@@ -329,13 +395,19 @@ export function TreeCanvas({
 
   const handleMouseUp = () => {
     dragRef.current.dragging = false;
+    if (nodeDragRef.current.nodeId) {
+      nodeDragRef.current.nodeId = null;
+      setDraggingNodeId(null);
+    }
   };
 
-  // Touch pan (1 finger) + pinch-to-zoom (2 fingers) for iPhone & iPad
+  // Touch pan (1 finger on canvas), node drag (1 finger on card), + pinch-to-zoom (2 fingers)
   const handleTouchStart = (e: React.TouchEvent) => {
     if ((e.target as HTMLElement).closest('button, select')) return;
     if (e.touches.length === 2) {
       dragRef.current.dragging = false;
+      nodeDragRef.current.nodeId = null;
+      setDraggingNodeId(null);
       const [t1, t2] = [e.touches[0], e.touches[1]];
       const dist = Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
       pinchRef.current = {
@@ -347,7 +419,7 @@ export function TreeCanvas({
         origPanX: pan.x,
         origPanY: pan.y,
       };
-    } else if (e.touches.length === 1) {
+    } else if (e.touches.length === 1 && !nodeDragRef.current.nodeId) {
       pinchRef.current.active = false;
       const t = e.touches[0];
       dragRef.current = {
@@ -380,6 +452,20 @@ export function TreeCanvas({
         x: (pinchRef.current.origPanX - (pinchRef.current.startMidX - cx)) * actualRatio + (pinchRef.current.startMidX - cx) + dx,
         y: (pinchRef.current.origPanY - (pinchRef.current.startMidY - cy)) * actualRatio + (pinchRef.current.startMidY - cy) + dy,
       });
+    } else if (e.touches.length === 1 && nodeDragRef.current.nodeId) {
+      const t = e.touches[0];
+      const dxScreen = t.clientX - nodeDragRef.current.startX;
+      const dyScreen = t.clientY - nodeDragRef.current.startY;
+      if (Math.abs(dxScreen) > 6 || Math.abs(dyScreen) > 6) {
+        nodeDragRef.current.moved = true;
+      }
+      if (nodeDragRef.current.moved) {
+        updateOffset(
+          nodeDragRef.current.nodeId,
+          nodeDragRef.current.origDx + dxScreen / zoom,
+          nodeDragRef.current.origDy + dyScreen / zoom,
+        );
+      }
     } else if (e.touches.length === 1 && dragRef.current.dragging) {
       const t = e.touches[0];
       const dx = t.clientX - dragRef.current.startX;
@@ -398,6 +484,10 @@ export function TreeCanvas({
     }
     if (e.touches.length === 0) {
       dragRef.current.dragging = false;
+      if (nodeDragRef.current.nodeId) {
+        nodeDragRef.current.nodeId = null;
+        setDraggingNodeId(null);
+      }
     }
   };
 
@@ -409,9 +499,17 @@ export function TreeCanvas({
     }
   };
 
+  const hasCustomLayout = Object.keys(offsets).length > 0;
+
   const resetView = () => {
     setZoom(0.95);
     setPan({ x: 0, y: 0 });
+    setOffsets({});
+    try {
+      localStorage.removeItem('treewalk_node_offsets');
+    } catch {
+      // ignore
+    }
   };
 
   if (!graph.root_id || nodes.length === 0) {
@@ -486,10 +584,11 @@ export function TreeCanvas({
         </button>
         <button
           onClick={resetView}
-          className="p-1.5 rounded hover:bg-stone-100 text-stone-700"
-          title="Reset pan & zoom"
+          className="inline-flex items-center gap-1 p-1.5 rounded hover:bg-stone-100 text-stone-700 text-xs"
+          title="Reset pan, zoom, and dragged card positions"
         >
           <RotateCcw className="w-4 h-4" />
+          {hasCustomLayout && <span className="hidden sm:inline font-medium">Reset</span>}
         </button>
       </div>
 
@@ -567,17 +666,62 @@ export function TreeCanvas({
                 )}
 
                 <div
+                  tabIndex={0}
+                  role="button"
+                  aria-label={`${node.person.full_name} — drag or use arrow keys to reposition, press Enter for details`}
                   style={{
                     position: 'absolute',
                     left: node.x,
                     top: node.y,
                     width: CARD_W,
                     height: CARD_H,
+                    zIndex: draggingNodeId === node.id ? 20 : 1,
+                  }}
+                  onMouseDown={(e) => {
+                    if ((e.target as HTMLElement).closest('button')) return;
+                    e.stopPropagation();
+                    startNodeDrag(node.id, e.clientX, e.clientY);
+                  }}
+                  onTouchStart={(e) => {
+                    if ((e.target as HTMLElement).closest('button')) return;
+                    if (e.touches.length === 1) {
+                      e.stopPropagation();
+                      startNodeDrag(node.id, e.touches[0].clientX, e.touches[0].clientY);
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      onSelectPerson(node.id);
+                      return;
+                    }
+                    const step = e.shiftKey ? 48 : 16;
+                    const cur = offsets[node.id] || { dx: 0, dy: 0 };
+                    if (e.key === 'ArrowLeft') {
+                      e.preventDefault();
+                      updateOffset(node.id, cur.dx - step, cur.dy);
+                    } else if (e.key === 'ArrowRight') {
+                      e.preventDefault();
+                      updateOffset(node.id, cur.dx + step, cur.dy);
+                    } else if (e.key === 'ArrowUp') {
+                      e.preventDefault();
+                      updateOffset(node.id, cur.dx, cur.dy - step);
+                    } else if (e.key === 'ArrowDown') {
+                      e.preventDefault();
+                      updateOffset(node.id, cur.dx, cur.dy + step);
+                    }
                   }}
                   onClick={() => {
-                    if (!dragRef.current.moved) onSelectPerson(node.id);
+                    if (!dragRef.current.moved && !nodeDragRef.current.moved) {
+                      onSelectPerson(node.id);
+                    }
+                    nodeDragRef.current.moved = false;
                   }}
-                  className={`group bg-white rounded-xl border ${borderTone} shadow-sm hover:shadow-md transition-all px-3 py-2 flex items-center gap-2.5 cursor-pointer`}
+                  className={`group bg-white rounded-xl border ${borderTone} ${
+                    draggingNodeId === node.id
+                      ? 'shadow-xl ring-2 ring-forest-600/35 cursor-grabbing'
+                      : 'shadow-sm hover:shadow-md cursor-grab'
+                  } transition-shadow px-3 py-2 flex items-center gap-2.5 focus:outline-none focus:ring-2 focus:ring-forest-600/50`}
                 >
                   <Avatar person={node.person} size="md" />
                   <div className="min-w-0 flex-1">
@@ -645,7 +789,7 @@ export function TreeCanvas({
 
       {/* Hint footer */}
       <div className="hidden sm:block absolute bottom-4 right-4 text-xs text-stone-500 bg-white/90 backdrop-blur border border-stoneborder rounded-lg px-3 py-1.5 shadow-sm">
-        Drag to pan · Pinch or Ctrl+scroll to zoom · Tap card for details
+        Drag cards (or use arrow keys) to arrange · Drag background to pan · Pinch or Ctrl+scroll to zoom
       </div>
     </div>
   );
