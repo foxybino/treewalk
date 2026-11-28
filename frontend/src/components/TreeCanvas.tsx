@@ -45,12 +45,38 @@ export function TreeCanvas({
 }: Props) {
   const [zoom, setZoom] = useState(0.95);
   const [pan, setPan] = useState({ x: 0, y: 0 });
-  const dragRef = useRef<{ dragging: boolean; startX: number; startY: number; origX: number; origY: number }>({
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const dragRef = useRef<{
+    dragging: boolean;
+    moved: boolean;
+    startX: number;
+    startY: number;
+    origX: number;
+    origY: number;
+  }>({
     dragging: false,
+    moved: false,
     startX: 0,
     startY: 0,
     origX: 0,
     origY: 0,
+  });
+  const pinchRef = useRef<{
+    active: boolean;
+    startDist: number;
+    startZoom: number;
+    startMidX: number;
+    startMidY: number;
+    origPanX: number;
+    origPanY: number;
+  }>({
+    active: false,
+    startDist: 0,
+    startZoom: 1,
+    startMidX: 0,
+    startMidY: 0,
+    origPanX: 0,
+    origPanY: 0,
   });
 
   // Compute deterministic hourglass generation layout
@@ -236,9 +262,10 @@ export function TreeCanvas({
   }, [graph]);
 
   const handleMouseDown = (e: React.MouseEvent) => {
-    if ((e.target as HTMLElement).closest('button')) return;
+    if ((e.target as HTMLElement).closest('button, select')) return;
     dragRef.current = {
       dragging: true,
+      moved: false,
       startX: e.clientX,
       startY: e.clientY,
       origX: pan.x,
@@ -248,9 +275,12 @@ export function TreeCanvas({
 
   const handleMouseMove = (e: React.MouseEvent) => {
     if (!dragRef.current.dragging) return;
+    const dx = e.clientX - dragRef.current.startX;
+    const dy = e.clientY - dragRef.current.startY;
+    if (Math.abs(dx) > 4 || Math.abs(dy) > 4) dragRef.current.moved = true;
     setPan({
-      x: dragRef.current.origX + (e.clientX - dragRef.current.startX),
-      y: dragRef.current.origY + (e.clientY - dragRef.current.startY),
+      x: dragRef.current.origX + dx,
+      y: dragRef.current.origY + dy,
     });
   };
 
@@ -258,11 +288,81 @@ export function TreeCanvas({
     dragRef.current.dragging = false;
   };
 
+  // Touch pan (1 finger) + pinch-to-zoom (2 fingers) for iPhone & iPad
+  const handleTouchStart = (e: React.TouchEvent) => {
+    if ((e.target as HTMLElement).closest('button, select')) return;
+    if (e.touches.length === 2) {
+      dragRef.current.dragging = false;
+      const [t1, t2] = [e.touches[0], e.touches[1]];
+      const dist = Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
+      pinchRef.current = {
+        active: true,
+        startDist: Math.max(dist, 1),
+        startZoom: zoom,
+        startMidX: (t1.clientX + t2.clientX) / 2,
+        startMidY: (t1.clientY + t2.clientY) / 2,
+        origPanX: pan.x,
+        origPanY: pan.y,
+      };
+    } else if (e.touches.length === 1) {
+      pinchRef.current.active = false;
+      const t = e.touches[0];
+      dragRef.current = {
+        dragging: true,
+        moved: false,
+        startX: t.clientX,
+        startY: t.clientY,
+        origX: pan.x,
+        origY: pan.y,
+      };
+    }
+  };
+
+  const handleTouchMove = (e: React.TouchEvent) => {
+    if (e.touches.length === 2 && pinchRef.current.active) {
+      const [t1, t2] = [e.touches[0], e.touches[1]];
+      const dist = Math.hypot(t2.clientX - t1.clientX, t2.clientY - t1.clientY);
+      const midX = (t1.clientX + t2.clientX) / 2;
+      const midY = (t1.clientY + t2.clientY) / 2;
+      const scaleRatio = dist / pinchRef.current.startDist;
+      const nextZoom = Math.max(0.35, Math.min(2.2, Number((pinchRef.current.startZoom * scaleRatio).toFixed(3))));
+      const rect = containerRef.current?.getBoundingClientRect();
+      const cx = rect ? rect.left + rect.width / 2 : 0;
+      const cy = rect ? rect.top + rect.height / 2 : 0;
+      const actualRatio = nextZoom / pinchRef.current.startZoom;
+      const dx = midX - pinchRef.current.startMidX;
+      const dy = midY - pinchRef.current.startMidY;
+      setZoom(nextZoom);
+      setPan({
+        x: (pinchRef.current.origPanX - (pinchRef.current.startMidX - cx)) * actualRatio + (pinchRef.current.startMidX - cx) + dx,
+        y: (pinchRef.current.origPanY - (pinchRef.current.startMidY - cy)) * actualRatio + (pinchRef.current.startMidY - cy) + dy,
+      });
+    } else if (e.touches.length === 1 && dragRef.current.dragging) {
+      const t = e.touches[0];
+      const dx = t.clientX - dragRef.current.startX;
+      const dy = t.clientY - dragRef.current.startY;
+      if (Math.abs(dx) > 6 || Math.abs(dy) > 6) dragRef.current.moved = true;
+      setPan({
+        x: dragRef.current.origX + dx,
+        y: dragRef.current.origY + dy,
+      });
+    }
+  };
+
+  const handleTouchEnd = (e: React.TouchEvent) => {
+    if (e.touches.length < 2) {
+      pinchRef.current.active = false;
+    }
+    if (e.touches.length === 0) {
+      dragRef.current.dragging = false;
+    }
+  };
+
   const handleWheel = (e: React.WheelEvent) => {
     if (e.ctrlKey || e.metaKey) {
       e.preventDefault();
       const delta = e.deltaY > 0 ? -0.1 : 0.1;
-      setZoom((z) => Math.max(0.35, Math.min(2, Number((z + delta).toFixed(2)))));
+      setZoom((z) => Math.max(0.35, Math.min(2.2, Number((z + delta).toFixed(2)))));
     }
   };
 
@@ -273,7 +373,7 @@ export function TreeCanvas({
 
   if (!graph.root_id || nodes.length === 0) {
     return (
-      <div className="h-[calc(100vh-130px)] flex flex-col items-center justify-center text-center px-6">
+      <div className="h-[calc(100dvh-130px)] flex flex-col items-center justify-center text-center px-6">
         <div className="w-16 h-16 rounded-2xl bg-forest-50 text-forest-600 flex items-center justify-center mb-4">
           <Maximize2 className="w-8 h-8" />
         </div>
@@ -287,21 +387,26 @@ export function TreeCanvas({
 
   return (
     <div
-      className="relative h-[calc(100vh-72px)] w-full overflow-hidden tree-grid-bg select-none cursor-grab active:cursor-grabbing"
+      ref={containerRef}
+      style={{ touchAction: 'none' }}
+      className="relative h-[calc(100dvh-64px)] w-full overflow-hidden tree-grid-bg select-none cursor-grab active:cursor-grabbing"
       onMouseDown={handleMouseDown}
       onMouseMove={handleMouseMove}
       onMouseUp={handleMouseUp}
       onMouseLeave={handleMouseUp}
+      onTouchStart={handleTouchStart}
+      onTouchMove={handleTouchMove}
+      onTouchEnd={handleTouchEnd}
       onWheel={handleWheel}
     >
       {/* Floating controls */}
-      <div className="absolute top-4 left-4 z-10 flex flex-wrap items-center gap-2 bg-white/95 backdrop-blur border border-stoneborder rounded-xl px-3 py-2 shadow-sm">
-        <div className="flex items-center gap-1.5 text-xs text-stone-600">
-          <span className="font-medium">Ancestors</span>
+      <div className="absolute top-3 left-3 right-3 sm:right-auto z-10 flex flex-wrap items-center gap-1.5 sm:gap-2 bg-white/95 backdrop-blur border border-stoneborder rounded-xl px-2.5 sm:px-3 py-1.5 sm:py-2 shadow-sm">
+        <div className="flex items-center gap-1 text-xs text-stone-600">
+          <span className="font-medium">Up</span>
           <select
             value={ancestorsDepth}
             onChange={(e) => onChangeDepth(Number(e.target.value), descendantsDepth)}
-            className="border border-stoneborder rounded-md px-1.5 py-0.5 bg-parchment text-ink font-medium"
+            className="border border-stoneborder rounded-md px-1.5 py-1 bg-parchment text-ink font-medium text-xs"
           >
             {[1, 2, 3, 4, 5, 6].map((n) => (
               <option key={n} value={n}>{n}</option>
@@ -309,12 +414,12 @@ export function TreeCanvas({
           </select>
         </div>
         <div className="w-px h-4 bg-stoneborder" />
-        <div className="flex items-center gap-1.5 text-xs text-stone-600">
-          <span className="font-medium">Descendants</span>
+        <div className="flex items-center gap-1 text-xs text-stone-600">
+          <span className="font-medium">Down</span>
           <select
             value={descendantsDepth}
             onChange={(e) => onChangeDepth(ancestorsDepth, Number(e.target.value))}
-            className="border border-stoneborder rounded-md px-1.5 py-0.5 bg-parchment text-ink font-medium"
+            className="border border-stoneborder rounded-md px-1.5 py-1 bg-parchment text-ink font-medium text-xs"
           >
             {[1, 2, 3, 4, 5].map((n) => (
               <option key={n} value={n}>{n}</option>
@@ -324,24 +429,24 @@ export function TreeCanvas({
         <div className="w-px h-4 bg-stoneborder" />
         <button
           onClick={() => setZoom((z) => Math.max(0.35, Number((z - 0.15).toFixed(2))))}
-          className="p-1 rounded hover:bg-stone-100 text-stone-700"
+          className="p-1.5 rounded hover:bg-stone-100 text-stone-700"
           title="Zoom out"
         >
           <Minus className="w-4 h-4" />
         </button>
-        <span className="text-xs font-medium w-10 text-center text-stone-700">
+        <span className="text-xs font-medium w-9 text-center text-stone-700">
           {Math.round(zoom * 100)}%
         </span>
         <button
-          onClick={() => setZoom((z) => Math.min(2, Number((z + 0.15).toFixed(2))))}
-          className="p-1 rounded hover:bg-stone-100 text-stone-700"
+          onClick={() => setZoom((z) => Math.min(2.2, Number((z + 0.15).toFixed(2))))}
+          className="p-1.5 rounded hover:bg-stone-100 text-stone-700"
           title="Zoom in"
         >
           <Plus className="w-4 h-4" />
         </button>
         <button
           onClick={resetView}
-          className="p-1 rounded hover:bg-stone-100 text-stone-700"
+          className="p-1.5 rounded hover:bg-stone-100 text-stone-700"
           title="Reset pan & zoom"
         >
           <RotateCcw className="w-4 h-4" />
@@ -395,7 +500,9 @@ export function TreeCanvas({
                   width: CARD_W,
                   height: CARD_H,
                 }}
-                onClick={() => onSelectPerson(node.id)}
+                onClick={() => {
+                  if (!dragRef.current.moved) onSelectPerson(node.id);
+                }}
                 className={`group bg-white rounded-xl border ${borderTone} shadow-sm hover:shadow-md transition-all px-3 py-2 flex items-center gap-2.5 cursor-pointer`}
               >
                 <Avatar person={node.person} size="md" />
@@ -417,7 +524,7 @@ export function TreeCanvas({
                       onFocusPerson(node.id);
                     }}
                     title="Center tree on this person"
-                    className="opacity-0 group-hover:opacity-100 transition-opacity p-1.5 rounded-lg bg-forest-50 text-forest-700 hover:bg-forest-100"
+                    className="opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity p-2 sm:p-1.5 rounded-lg bg-forest-50 text-forest-700 hover:bg-forest-100"
                   >
                     <Focus className="w-3.5 h-3.5" />
                   </button>
@@ -429,8 +536,8 @@ export function TreeCanvas({
       </div>
 
       {/* Hint footer */}
-      <div className="absolute bottom-4 right-4 text-xs text-stone-500 bg-white/90 backdrop-blur border border-stoneborder rounded-lg px-3 py-1.5 shadow-sm">
-        Drag to pan · Click card for details · Hover & click target icon to re-center tree
+      <div className="hidden sm:block absolute bottom-4 right-4 text-xs text-stone-500 bg-white/90 backdrop-blur border border-stoneborder rounded-lg px-3 py-1.5 shadow-sm">
+        Drag to pan · Pinch or Ctrl+scroll to zoom · Tap card for details
       </div>
     </div>
   );

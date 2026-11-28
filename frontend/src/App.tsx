@@ -1,14 +1,16 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
   FolderSync,
   GitFork,
   History,
+  Menu,
   Search,
   Settings,
   Shield,
   TreePine,
   Users,
+  X,
 } from 'lucide-react';
 import { api } from './api';
 import type { AuthUser, PersonSummary, TreeGraph, TreeStats } from './types';
@@ -38,6 +40,30 @@ export function App() {
   // Quick global search dropdown
   const [quickQ, setQuickQ] = useState('');
   const [quickResults, setQuickResults] = useState<PersonSummary[]>([]);
+
+  // Upper-right hamburger menu
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onPointerDown = (e: MouseEvent | TouchEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('touchstart', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('touchstart', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [menuOpen]);
 
   const loadAll = useCallback(
     async (targetRoot?: string | null, anc = depths.ancestors, desc = depths.descendants) => {
@@ -114,9 +140,12 @@ export function App() {
     <div className="min-h-screen flex flex-col">
       {/* Top Navigation */}
       <header className="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-stoneborder">
-        <div className="max-w-7xl mx-auto px-4 h-[72px] flex items-center justify-between gap-4">
+        <div className="max-w-7xl mx-auto px-3 sm:px-4 h-16 flex items-center justify-between gap-2 sm:gap-4">
           {/* Brand */}
-          <div className="flex items-center gap-3 shrink-0">
+          <button
+            onClick={() => setTab('tree')}
+            className="flex items-center gap-2.5 shrink-0 text-left"
+          >
             <div className="w-9 h-9 rounded-xl bg-forest-600 text-white flex items-center justify-center shadow-sm">
               <TreePine className="w-5 h-5" />
             </div>
@@ -128,39 +157,34 @@ export function App() {
                 {stats ? `${stats.persons} people · ${stats.families} families` : 'Family Archive'}
               </div>
             </div>
-          </div>
+          </button>
 
-          {/* Nav tabs */}
+          {/* Primary Nav tabs */}
           <nav className="flex items-center gap-1 bg-parchment p-1 rounded-xl border border-stoneborder">
             {(
               [
-                ['tree', 'Tree', GitFork, true],
-                ['people', 'People', Users, true],
-                ['relationships', 'Kinship', ArrowLeftRight, true],
-                ['data', 'Import / Export', FolderSync, true],
-                ['history', 'History', History, user.can_edit],
-                ['settings', 'Settings', Settings, user.can_manage_users],
+                ['tree', 'Tree', GitFork],
+                ['people', 'People', Users],
+                ['relationships', 'Kinship', ArrowLeftRight],
               ] as const
-            )
-              .filter(([, , , visible]) => visible)
-              .map(([id, label, Icon]) => (
-                <button
-                  key={id}
-                  onClick={() => setTab(id)}
-                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition ${
-                    tab === id
-                      ? 'bg-white text-forest-700 shadow-sm border border-stoneborder/70'
-                      : 'text-stone-600 hover:text-ink'
-                  }`}
-                >
-                  <Icon className="w-3.5 h-3.5" />
-                  <span className="hidden md:inline">{label}</span>
-                </button>
-              ))}
+            ).map(([id, label, Icon]) => (
+              <button
+                key={id}
+                onClick={() => setTab(id)}
+                className={`inline-flex items-center gap-1.5 px-3 py-2 sm:py-1.5 rounded-lg text-xs font-medium transition ${
+                  tab === id
+                    ? 'bg-white text-forest-700 shadow-sm border border-stoneborder/70'
+                    : 'text-stone-600 hover:text-ink'
+                }`}
+              >
+                <Icon className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
+                <span>{label}</span>
+              </button>
+            ))}
           </nav>
 
-          {/* Quick jump search + RBAC user pill */}
-          <div className="flex items-center gap-3">
+          {/* Quick jump search + user name + hamburger menu */}
+          <div className="flex items-center gap-2 sm:gap-3">
             <div className="relative hidden lg:block w-56">
               <Search className="w-3.5 h-3.5 text-stone-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
@@ -193,24 +217,79 @@ export function App() {
               )}
             </div>
 
-            <div
-              className="flex items-center gap-2 px-2.5 py-1.5 rounded-xl bg-parchment border border-stoneborder text-xs"
-              title={`Signed in via proxy auth (${user.roles.join(', ')})`}
-            >
-              <span className="font-medium text-ink hidden sm:inline max-w-[130px] truncate">
+            <div className="relative flex items-center gap-2" ref={menuRef}>
+              <span className="text-xs font-medium text-stone-700 hidden sm:inline max-w-[140px] truncate">
                 {user.display_name}
               </span>
-              <span
-                className={`px-1.5 py-0.5 rounded-md text-[10px] font-semibold uppercase tracking-wide ${
-                  user.can_admin
-                    ? 'bg-forest-600 text-white'
-                    : user.can_edit
-                      ? 'bg-amberwarm text-white'
-                      : 'bg-stone-200 text-stone-700'
+              <button
+                onClick={() => setMenuOpen((o) => !o)}
+                aria-label="Open menu"
+                aria-expanded={menuOpen}
+                className={`p-2 rounded-xl border transition ${
+                  menuOpen || tab === 'data' || tab === 'history' || tab === 'settings'
+                    ? 'bg-forest-50 border-forest-600/40 text-forest-700'
+                    : 'bg-parchment border-stoneborder text-stone-700 hover:bg-stone-100'
                 }`}
               >
-                {user.primary_role}
-              </span>
+                {menuOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
+              </button>
+
+              {menuOpen && (
+                <div className="absolute right-0 top-full mt-2 w-56 bg-white rounded-2xl border border-stoneborder shadow-xl py-1.5 z-50">
+                  <div className="px-3.5 py-2 border-b border-stoneborder">
+                    <div className="text-xs font-semibold text-ink truncate">{user.display_name}</div>
+                    <div className="text-[11px] text-stone-500 truncate">{user.email}</div>
+                  </div>
+                  <div className="py-1">
+                    <button
+                      onClick={() => {
+                        setTab('data');
+                        setMenuOpen(false);
+                      }}
+                      className={`w-full flex items-center gap-2.5 px-3.5 py-2.5 text-sm text-left transition ${
+                        tab === 'data'
+                          ? 'bg-forest-50 text-forest-700 font-medium'
+                          : 'text-ink hover:bg-parchment'
+                      }`}
+                    >
+                      <FolderSync className="w-4 h-4 shrink-0" />
+                      Import / Export
+                    </button>
+                    {user.can_edit && (
+                      <button
+                        onClick={() => {
+                          setTab('history');
+                          setMenuOpen(false);
+                        }}
+                        className={`w-full flex items-center gap-2.5 px-3.5 py-2.5 text-sm text-left transition ${
+                          tab === 'history'
+                            ? 'bg-forest-50 text-forest-700 font-medium'
+                            : 'text-ink hover:bg-parchment'
+                        }`}
+                      >
+                        <History className="w-4 h-4 shrink-0" />
+                        History &amp; Snapshots
+                      </button>
+                    )}
+                    {user.can_manage_users && (
+                      <button
+                        onClick={() => {
+                          setTab('settings');
+                          setMenuOpen(false);
+                        }}
+                        className={`w-full flex items-center gap-2.5 px-3.5 py-2.5 text-sm text-left transition ${
+                          tab === 'settings'
+                            ? 'bg-forest-50 text-forest-700 font-medium'
+                            : 'text-ink hover:bg-parchment'
+                        }`}
+                      >
+                        <Settings className="w-4 h-4 shrink-0" />
+                        Settings
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         </div>
