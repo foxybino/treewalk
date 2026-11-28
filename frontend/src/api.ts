@@ -1,10 +1,14 @@
 import type {
+  AppRole,
+  AppUserRecord,
+  AuditEntry,
   AuthUser,
   EventRecord,
   NoteRecord,
   PersonDetail,
   PersonSummary,
   RelationshipPath,
+  SnapshotRecord,
   TreeGraph,
   TreeStats,
 } from './types';
@@ -146,6 +150,56 @@ export const api = {
       body: fd,
     });
   },
+
+  updateSettings: (payload: { tree_name: string; root_person_id?: string | null }) =>
+    request<TreeStats>('/api/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  listUsers: () => request<AppUserRecord[]>('/api/users'),
+
+  preassignUser: (payload: { email: string; app_role: AppRole; display_name?: string }) =>
+    request<AppUserRecord>('/api/users', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }),
+
+  updateUserRole: (email: string, app_role: AppRole) =>
+    request<AppUserRecord>(`/api/users/${encodeURIComponent(email)}/role`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ app_role }),
+    }),
+
+  listAudit: (opts?: { entity_type?: string; actor_email?: string; action?: string; limit?: number }) => {
+    const params = new URLSearchParams();
+    if (opts?.entity_type) params.set('entity_type', opts.entity_type);
+    if (opts?.actor_email) params.set('actor_email', opts.actor_email);
+    if (opts?.action) params.set('action', opts.action);
+    params.set('limit', String(opts?.limit ?? 150));
+    return request<{ total: number; items: AuditEntry[] }>(`/api/audit?${params.toString()}`);
+  },
+
+  listSnapshots: () => request<SnapshotRecord[]>('/api/snapshots'),
+
+  createSnapshot: (label: string) =>
+    request<SnapshotRecord>('/api/snapshots', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ label }),
+    }),
+
+  restoreSnapshot: (snapshotId: string) =>
+    request<{ restored_snapshot: SnapshotRecord; safety_snapshot: SnapshotRecord }>(
+      `/api/snapshots/${encodeURIComponent(snapshotId)}/restore`,
+      { method: 'POST' },
+    ),
+
+  deleteSnapshot: (snapshotId: string) =>
+    request<void>(`/api/snapshots/${encodeURIComponent(snapshotId)}`, { method: 'DELETE' }),
 };
 
 export const EVENT_LABELS: Record<string, string> = {

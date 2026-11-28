@@ -289,3 +289,107 @@ def test_mftpkg_zip_import(client: TestClient, tmp_path: Path):
     assert persons["items"][0]["full_name"] == "Ada Lovelace"
     assert persons["items"][0]["birth_year"] == "1815"
     assert persons["items"][0]["photo_url"] is not None
+
+
+def test_internal_rbac_settings_and_role_assignment(client: TestClient):
+    # Member signs in -> recorded in app_users with default role (read-only)
+    assert client.get("/api/auth/me", headers=MEMBER_HEADERS).json()["can_edit"] is False
+    # Member cannot access /api/users
+    assert client.get("/api/users", headers=MEMBER_HEADERS).status_code == 403
+
+    # Founder sees both users in /api/users
+    users = client.get("/api/users", headers=ADMIN_HEADERS).json()
+    emails = {u["email"] for u in users}
+    assert "cousin@example.com" in emails
+    assert "founder@example.com" in emails
+
+    # Founder cannot be demoted
+    demote_founder = client.put(
+        "/api/users/founder@example.com/role",
+        headers=ADMIN_HEADERS,
+        json={"app_role": "viewer"},
+    )
+    assert demote_founder.status_code == 400
+
+    # Founder promotes cousin to editor -> cousin can now create records
+    prom = client.put(
+        "/api/users/cousin@example.com/role",
+        headers=ADMIN_HEADERS,
+        json={"app_role": "editor"},
+    )
+    assert prom.status_code == 200
+    assert prom.json()["app_role"] == "editor"
+
+    me_cousin = client.get("/api/auth/me", headers=MEMBER_HEADERS).json()
+    assert me_cousin["can_edit"] is True
+    assert me_cousin["can_admin"] is False
+    assert me_cousin["primary_role"] == "editor"
+
+    created = client.post(
+        "/api/persons",
+        headers=MEMBER_HEADERS,
+        json={"given_name": "Allowed", "surname": "Edit"},
+    )
+    assert created.status_code == 201
+
+    # Pre-assign super_admin to a new email before first login
+    pre = client.post(
+        "/api/users",
+        headers=ADMIN_HEADERS,
+        json={"email": "co-admin@example.com", "app_role": "super_admin"},
+    )
+    assert pre.status_code == 201
+    co_headers = {"X-Auth-Email": "co-admin@example.com", "X-Auth-Roles": "member"}
+    assert client.get("/api/auth/me", headers=co_headers).json()["can_manage_users"] is True
+    assert client.get("/api/users", headers=co_headers).status_code == 200
+
+
+def test_change_log_diffs_and_snapshot_rollback(client: TestClient):
+    # Create a person
+    p = client.post(
+        "/api/persons",
+        headers=ADMIN_HEADERS,
+        json={"given_name": "Original", "surname": "Name", "sex": "F"},
+    ).json()
+
+    # Take a manual snapshot
+    snap = client.post(
+        "/api/snapshots",
+        headers=ADMIN_HEADERS,
+        json={"label": "Before rename"},
+    )
+    assert snap.status_code == 201
+    snap_id = snap.json()["id"]
+    assert snap.json()["person_count"] == 1
+
+    # Mutate person (edit + delete)
+    upd = client.put(
+        f"/api/persons/{p['id']}",
+        headers=ADMIN_HEADERS,
+        json={"given_name": "Renamed"},
+    )
+    assert upd.status_code == 200
+    assert upd.json()["given_name"] == "Renamed"
+
+    # Verify audit log captured before/after diff
+    audit = client.get("/api/audit?entity_type=person", headers=ADMIN_HEADERS).json()
+    update_entry = next(e for e in audit["items"] if e["action"] == "update")
+    assert json.loads(update_entry["before_json"])["given_name"] == "Original"
+    assert json.loads(update_entry["after_json"])["given_name"] == "Renamed"
+
+    # Delete the person
+    assert client.delete(f"/api/persons/{p['id']}", headers=ADMIN_HEADERS).status_code == 204
+    assert client.get("/api/persons", headers=ADMIN_HEADERS).json()["total"] == 0
+
+    # Rollback to snapshot -> original person is restored, safety snapshot created, audit preserved
+    restored = client.post(f"/api/snapshots/{snap_id}/restore", headers=ADMIN_HEADERS)
+    assert restored.status_code == 200
+    assert restored.json()["safety_snapshot"]["trigger_type"] == "auto_pre_rollback"
+
+    after = client.get("/api/persons", headers=ADMIN_HEADERS).json()
+    assert after["total"] == 1
+    assert after["items"][0]["given_name"] == "Original"
+
+    snaps = client.get("/api/snapshots", headers=ADMIN_HEADERS).json()
+    assert len(snaps) == 2
+

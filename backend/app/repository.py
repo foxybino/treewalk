@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import uuid
 from collections import deque
@@ -34,14 +35,40 @@ def log_audit(
     entity_type: str,
     entity_id: str = "",
     summary: str = "",
+    before: dict[str, Any] | None = None,
+    after: dict[str, Any] | None = None,
 ) -> None:
     conn.execute(
         """
-        INSERT INTO audit_log (actor_email, action, entity_type, entity_id, summary)
-        VALUES (?, ?, ?, ?, ?)
+        INSERT INTO audit_log (actor_email, action, entity_type, entity_id, summary, before_json, after_json)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
         """,
-        (actor_email, action, entity_type, entity_id, summary),
+        (
+            actor_email,
+            action,
+            entity_type,
+            entity_id,
+            summary,
+            json.dumps(before, default=str) if before is not None else "",
+            json.dumps(after, default=str) if after is not None else "",
+        ),
     )
+
+
+def _person_snapshot_dict(row: sqlite3.Row) -> dict[str, Any]:
+    return {
+        "given_name": row["given_name"],
+        "middle_name": row["middle_name"],
+        "surname": row["surname"],
+        "name_prefix": row["name_prefix"],
+        "name_suffix": row["name_suffix"],
+        "sex": row["sex"],
+        "is_living": bool(row["is_living"]),
+        "is_private": bool(row["is_private"]),
+        "is_root": bool(row["is_root"]),
+        "familysearch_id": row["familysearch_id"],
+        "bio": row["bio"],
+    }
 
 
 def _person_vitals_map(
@@ -462,7 +489,16 @@ def create_person(
 
     detail = get_person_detail(conn, pid)
     assert detail is not None
-    log_audit(conn, actor_email, "create", "person", pid, detail["full_name"])
+    created_row = conn.execute("SELECT * FROM persons WHERE id = ?", (pid,)).fetchone()
+    log_audit(
+        conn,
+        actor_email,
+        "create",
+        "person",
+        pid,
+        detail["full_name"],
+        after=_person_snapshot_dict(created_row) if created_row else None,
+    )
     return detail
 
 
@@ -503,14 +539,25 @@ def update_person(
         fields.append(f"{k} = ?")
         values.append(v)
 
+    before_state = _person_snapshot_dict(existing)
     if fields:
         fields.append("updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')")
         values.append(person_id)
         conn.execute(f"UPDATE persons SET {', '.join(fields)} WHERE id = ?", values)
 
     detail = get_person_detail(conn, person_id)
+    updated_row = conn.execute("SELECT * FROM persons WHERE id = ?", (person_id,)).fetchone()
     if detail:
-        log_audit(conn, actor_email, "update", "person", person_id, detail["full_name"])
+        log_audit(
+            conn,
+            actor_email,
+            "update",
+            "person",
+            person_id,
+            detail["full_name"],
+            before=before_state,
+            after=_person_snapshot_dict(updated_row) if updated_row else None,
+        )
     return detail
 
 
@@ -519,11 +566,12 @@ def delete_person(conn: sqlite3.Connection, person_id: str, actor_email: str) ->
     if not row:
         return False
     name = format_full_name(row)
+    before_state = _person_snapshot_dict(row)
     conn.execute("DELETE FROM notes WHERE entity_type = 'person' AND entity_id = ?", (person_id,))
     conn.execute("DELETE FROM media_links WHERE entity_type = 'person' AND entity_id = ?", (person_id,))
     conn.execute("DELETE FROM source_links WHERE entity_type = 'person' AND entity_id = ?", (person_id,))
     conn.execute("DELETE FROM persons WHERE id = ?", (person_id,))
-    log_audit(conn, actor_email, "delete", "person", person_id, name)
+    log_audit(conn, actor_email, "delete", "person", person_id, name, before=before_state)
     return True
 
 

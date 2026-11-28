@@ -1,16 +1,15 @@
-"""Proxy Auth forward-auth header parsing and permission enforcement.
+"""Proxy Auth forward-auth + Treewalk internal RBAC role resolution.
 
-Integrates directly with the homelab nginx + rbac forward-auth stack:
+Layer 1 (Proxy Auth reverse-proxy headers):
   - X-Auth-Email (or X-Auth-Request-Email / X-Forwarded-Email / Remote-Email)
   - X-Auth-Roles (or X-Auth-Request-Roles / X-Forwarded-Groups / Remote-Groups)
   - X-Auth-User  (or X-Auth-Request-User / X-Auth-Request-Preferred-Username)
 
-Proxy Auth emits comma-separated roles such as:
-  - "founder,admin"  -> admin (full read, edit, create, delete, import, export)
-  - "admin"          -> admin (full read, edit, create, delete, import, export)
-  - "editor"         -> editor (read, edit, create, export)
-  - "member"         -> viewer by default, or editor if TREEWALK_MEMBER_CAN_EDIT=true
-  - "viewer"         -> viewer (read, search, export)
+Layer 2 (Treewalk internal RBAC stored in `app_users`):
+  - Proxy `founder` ALWAYS holds immutable `founder` / `super_admin` privileges.
+  - Otherwise, if an explicit `app_role` (viewer / editor / admin / super_admin) is
+    assigned in Settings by a Founder or Super Admin, it overrides the default.
+  - When `app_role` is `default`, permissions derive from the proxy auth roles.
 """
 
 from __future__ import annotations
@@ -20,6 +19,9 @@ from dataclasses import dataclass
 from fastapi import Depends, HTTPException, Request, status
 
 from .config import Settings, get_settings
+from .db import get_db
+
+VALID_APP_ROLES = ("default", "viewer", "editor", "admin", "super_admin")
 
 
 @dataclass(frozen=True)
@@ -27,15 +29,20 @@ class AuthUser:
     email: str
     display_name: str
     roles: tuple[str, ...]
+    app_role: str
+    is_founder: bool
     can_view: bool
     can_edit: bool
     can_admin: bool
+    can_manage_users: bool
     auth_mode: str
 
     @property
     def primary_role(self) -> str:
-        if "founder" in self.roles:
+        if self.is_founder:
             return "founder"
+        if self.can_manage_users:
+            return "super_admin"
         if self.can_admin:
             return "admin"
         if self.can_edit:
@@ -54,6 +61,40 @@ def _first_header(request: Request, names: tuple[str, ...]) -> str:
 def parse_roles(raw: str) -> tuple[str, ...]:
     parts = [p.strip().lower() for p in raw.split(",") if p.strip()]
     return tuple(dict.fromkeys(parts))
+
+
+def _sync_and_get_app_role(
+    settings: Settings,
+    email: str,
+    display_name: str,
+    homelab_roles: tuple[str, ...],
+) -> str:
+    """Upsert user's last_seen_at/homelab_roles and return their stored internal app_role."""
+    roles_csv = ",".join(homelab_roles)
+    with get_db(settings) as conn:
+        row = conn.execute(
+            "SELECT app_role FROM app_users WHERE email = ?", (email,)
+        ).fetchone()
+        if row:
+            conn.execute(
+                """
+                UPDATE app_users
+                SET display_name = CASE WHEN ? != '' THEN ? ELSE display_name END,
+                    homelab_roles = ?,
+                    last_seen_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+                WHERE email = ?
+                """,
+                (display_name, display_name, roles_csv, email),
+            )
+            return row["app_role"]
+        conn.execute(
+            """
+            INSERT INTO app_users (email, display_name, homelab_roles, app_role)
+            VALUES (?, ?, ?, 'default')
+            """,
+            (email, display_name, roles_csv),
+        )
+        return "default"
 
 
 def resolve_user(request: Request, settings: Settings) -> AuthUser:
@@ -105,17 +146,36 @@ def resolve_user(request: Request, settings: Settings) -> AuthUser:
             detail="Authentication required (missing proxy auth identity header).",
         )
 
+    email = email.lower()
     roles = parse_roles(raw_roles)
     if not roles and settings.auth_mode == "headers":
-        # Authenticated by reverse proxy with no explicit role header -> default to member
         roles = ("member",)
 
+    app_role = _sync_and_get_app_role(settings, email, display or email, roles)
     role_set = set(roles)
-    is_admin = bool(role_set & {"founder", "admin"})
-    is_editor = is_admin or ("editor" in role_set) or (
-        settings.member_can_edit and "member" in role_set
-    )
-    can_view = is_editor or bool(role_set & {"member", "viewer"})
+    is_founder = "founder" in role_set
+
+    if is_founder:
+        can_view = can_edit = can_admin = can_manage_users = True
+    elif app_role == "super_admin":
+        can_view = can_edit = can_admin = can_manage_users = True
+    elif app_role == "admin":
+        can_view = can_edit = can_admin = True
+        can_manage_users = False
+    elif app_role == "editor":
+        can_view = can_edit = True
+        can_admin = can_manage_users = False
+    elif app_role == "viewer":
+        can_view = True
+        can_edit = can_admin = can_manage_users = False
+    else:
+        # 'default' -> inherit from proxy auth roles
+        can_manage_users = False
+        can_admin = "admin" in role_set
+        can_edit = can_admin or ("editor" in role_set) or (
+            settings.member_can_edit and "member" in role_set
+        )
+        can_view = can_edit or bool(role_set & {"member", "viewer"})
 
     if not can_view:
         raise HTTPException(
@@ -124,12 +184,15 @@ def resolve_user(request: Request, settings: Settings) -> AuthUser:
         )
 
     return AuthUser(
-        email=email.lower(),
+        email=email,
         display_name=display or email,
         roles=roles,
+        app_role=app_role,
+        is_founder=is_founder,
         can_view=can_view,
-        can_edit=is_editor,
-        can_admin=is_admin,
+        can_edit=can_edit,
+        can_admin=can_admin,
+        can_manage_users=can_manage_users,
         auth_mode=settings.auth_mode,
     )
 
@@ -154,5 +217,14 @@ def require_admin(user: AuthUser = Depends(require_viewer)) -> AuthUser:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Admin role required for this operation.",
+        )
+    return user
+
+
+def require_super_admin(user: AuthUser = Depends(require_viewer)) -> AuthUser:
+    if not user.can_manage_users:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Founder or Super Admin role required for user and role management.",
         )
     return user

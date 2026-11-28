@@ -11,8 +11,8 @@ from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Response
 from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 
-from . import exporters, repository
-from .auth import AuthUser, require_admin, require_editor, require_viewer
+from . import exporters, repository, snapshots
+from .auth import AuthUser, require_admin, require_editor, require_super_admin, require_viewer
 from .config import Settings, get_settings
 from .dates import clean_raw_date, date_to_sort_key
 from .db import get_db, run_migrations
@@ -30,7 +30,10 @@ from .schemas import (
     PersonCreate,
     PersonUpdate,
     QuickRelationRequest,
+    SnapshotCreate,
     TreeSettingsUpdate,
+    UserPreassignCreate,
+    UserRoleUpdate,
 )
 
 
@@ -70,12 +73,133 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             email=user.email,
             display_name=user.display_name,
             roles=list(user.roles),
+            app_role=user.app_role,
             primary_role=user.primary_role,
+            is_founder=user.is_founder,
             can_view=user.can_view,
             can_edit=user.can_edit,
             can_admin=user.can_admin,
+            can_manage_users=user.can_manage_users,
             auth_mode=user.auth_mode,
         )
+
+    # ------------------------------------------------------------------
+    # Internal RBAC User & Role Management (Founder / Super Admin)
+    # ------------------------------------------------------------------
+    @app.get("/api/users")
+    def list_users(
+        _user: AuthUser = Depends(require_super_admin),
+        s: Settings = Depends(get_settings),
+    ) -> list[dict[str, Any]]:
+        with get_db(s) as conn:
+            rows = conn.execute(
+                "SELECT * FROM app_users ORDER BY last_seen_at DESC, email ASC"
+            ).fetchall()
+            out = []
+            for r in rows:
+                d = dict(r)
+                hl_roles = [x.strip() for x in (d["homelab_roles"] or "").split(",") if x.strip()]
+                d["homelab_roles_list"] = hl_roles
+                d["is_founder"] = "founder" in hl_roles
+                out.append(d)
+            return out
+
+    @app.post("/api/users", status_code=status.HTTP_201_CREATED)
+    def preassign_user_role(
+        body: UserPreassignCreate,
+        user: AuthUser = Depends(require_super_admin),
+        s: Settings = Depends(get_settings),
+    ) -> dict[str, Any]:
+        email = body.email.strip().lower()
+        if "@" not in email:
+            raise HTTPException(status_code=400, detail="Valid email address required")
+        with get_db(s) as conn:
+            existing = conn.execute(
+                "SELECT * FROM app_users WHERE email = ?", (email,)
+            ).fetchone()
+            if existing and "founder" in (existing["homelab_roles"] or "").split(","):
+                raise HTTPException(
+                    status_code=400, detail="Founder role is immutable and cannot be changed"
+                )
+            before = {"app_role": existing["app_role"]} if existing else None
+            conn.execute(
+                """
+                INSERT INTO app_users (email, display_name, app_role, updated_by)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(email) DO UPDATE SET
+                    app_role = excluded.app_role,
+                    display_name = CASE WHEN excluded.display_name != '' THEN excluded.display_name ELSE app_users.display_name END,
+                    updated_by = excluded.updated_by,
+                    updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+                """,
+                (email, body.display_name.strip() or email.split("@")[0], body.app_role, user.email),
+            )
+            repository.log_audit(
+                conn,
+                user.email,
+                "role_change",
+                "user",
+                email,
+                f"Assigned role '{body.app_role}' to {email}",
+                before=before,
+                after={"app_role": body.app_role},
+            )
+            row = conn.execute("SELECT * FROM app_users WHERE email = ?", (email,)).fetchone()
+            d = dict(row)
+            hl_roles = [x.strip() for x in (d["homelab_roles"] or "").split(",") if x.strip()]
+            d["homelab_roles_list"] = hl_roles
+            d["is_founder"] = "founder" in hl_roles
+            return d
+
+    @app.put("/api/users/{email}/role")
+    def update_user_role(
+        email: str,
+        body: UserRoleUpdate,
+        user: AuthUser = Depends(require_super_admin),
+        s: Settings = Depends(get_settings),
+    ) -> dict[str, Any]:
+        target_email = email.strip().lower()
+        with get_db(s) as conn:
+            existing = conn.execute(
+                "SELECT * FROM app_users WHERE email = ?", (target_email,)
+            ).fetchone()
+            if not existing:
+                raise HTTPException(status_code=404, detail="User not found")
+            hl_roles = [x.strip() for x in (existing["homelab_roles"] or "").split(",") if x.strip()]
+            if "founder" in hl_roles:
+                raise HTTPException(
+                    status_code=400, detail="Founder role is immutable and cannot be changed"
+                )
+            if target_email == user.email and not user.is_founder and body.app_role != "super_admin":
+                raise HTTPException(
+                    status_code=400, detail="You cannot demote your own Super Admin role"
+                )
+            before = {"app_role": existing["app_role"]}
+            conn.execute(
+                """
+                UPDATE app_users
+                SET app_role = ?, updated_by = ?, updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+                WHERE email = ?
+                """,
+                (body.app_role, user.email, target_email),
+            )
+            repository.log_audit(
+                conn,
+                user.email,
+                "role_change",
+                "user",
+                target_email,
+                f"Changed {target_email} role from '{existing['app_role']}' to '{body.app_role}'",
+                before=before,
+                after={"app_role": body.app_role},
+            )
+            row = conn.execute(
+                "SELECT * FROM app_users WHERE email = ?", (target_email,)
+            ).fetchone()
+            d = dict(row)
+            d["homelab_roles_list"] = hl_roles
+            d["is_founder"] = False
+            return d
 
     # ------------------------------------------------------------------
     # Stats, Settings & Audit
@@ -113,15 +237,90 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/api/audit")
     def list_audit(
-        limit: int = Query(50, ge=1, le=200),
-        _user: AuthUser = Depends(require_admin),
+        limit: int = Query(100, ge=1, le=500),
+        offset: int = Query(0, ge=0),
+        entity_type: str = Query(default=""),
+        actor_email: str = Query(default=""),
+        action: str = Query(default=""),
+        _user: AuthUser = Depends(require_editor),
+        s: Settings = Depends(get_settings),
+    ) -> dict[str, Any]:
+        where: list[str] = []
+        params: list[Any] = []
+        if entity_type.strip():
+            where.append("entity_type = ?")
+            params.append(entity_type.strip())
+        if actor_email.strip():
+            where.append("actor_email LIKE ? COLLATE NOCASE")
+            params.append(f"%{actor_email.strip()}%")
+        if action.strip():
+            where.append("action = ?")
+            params.append(action.strip())
+        where_sql = ("WHERE " + " AND ".join(where)) if where else ""
+        with get_db(s) as conn:
+            total = conn.execute(
+                f"SELECT COUNT(*) FROM audit_log {where_sql}", params
+            ).fetchone()[0]
+            rows = conn.execute(
+                f"SELECT * FROM audit_log {where_sql} ORDER BY id DESC LIMIT ? OFFSET ?",
+                [*params, limit, offset],
+            ).fetchall()
+            return {"total": total, "items": [dict(r) for r in rows]}
+
+    # ------------------------------------------------------------------
+    # Snapshots & Rollback
+    # ------------------------------------------------------------------
+    @app.get("/api/snapshots")
+    def list_snapshots(
+        _user: AuthUser = Depends(require_editor),
         s: Settings = Depends(get_settings),
     ) -> list[dict[str, Any]]:
         with get_db(s) as conn:
-            rows = conn.execute(
-                "SELECT * FROM audit_log ORDER BY id DESC LIMIT ?", (limit,)
-            ).fetchall()
-            return [dict(r) for r in rows]
+            return snapshots.list_snapshots(conn)
+
+    @app.post("/api/snapshots", status_code=status.HTTP_201_CREATED)
+    def create_snapshot(
+        body: SnapshotCreate,
+        user: AuthUser = Depends(require_admin),
+        s: Settings = Depends(get_settings),
+    ) -> dict[str, Any]:
+        with get_db(s) as conn:
+            return snapshots.create_snapshot(
+                conn=conn,
+                data_dir=s.data_dir,
+                actor_email=user.email,
+                label=body.label,
+                trigger_type="manual",
+            )
+
+    @app.post("/api/snapshots/{snapshot_id}/restore")
+    def restore_snapshot(
+        snapshot_id: str,
+        user: AuthUser = Depends(require_admin),
+        s: Settings = Depends(get_settings),
+    ) -> dict[str, Any]:
+        try:
+            with get_db(s) as conn:
+                return snapshots.restore_snapshot(
+                    conn=conn,
+                    data_dir=s.data_dir,
+                    snapshot_id=snapshot_id,
+                    actor_email=user.email,
+                )
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @app.delete("/api/snapshots/{snapshot_id}", status_code=status.HTTP_204_NO_CONTENT)
+    def delete_snapshot(
+        snapshot_id: str,
+        user: AuthUser = Depends(require_admin),
+        s: Settings = Depends(get_settings),
+    ) -> Response:
+        with get_db(s) as conn:
+            ok = snapshots.delete_snapshot(conn, s.data_dir, snapshot_id, user.email)
+            if not ok:
+                raise HTTPException(status_code=404, detail="Snapshot not found")
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
 
     # ------------------------------------------------------------------
     # Tree Graph & Relationship Finder
@@ -756,6 +955,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             raise HTTPException(status_code=413, detail="Import archive exceeds size limit")
         try:
             with get_db(s) as conn:
+                existing_people = conn.execute("SELECT COUNT(*) FROM persons").fetchone()[0]
+                if existing_people > 0:
+                    snapshots.create_snapshot(
+                        conn=conn,
+                        data_dir=s.data_dir,
+                        actor_email=user.email,
+                        label=f"Auto safety snapshot before importing {file.filename or 'upload'}",
+                        trigger_type="auto_pre_import",
+                    )
                 return import_uploaded_bytes(
                     conn=conn,
                     filename=file.filename or "upload.ged",

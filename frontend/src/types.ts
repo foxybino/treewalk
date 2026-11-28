@@ -1,12 +1,55 @@
+export type AppRole = 'default' | 'viewer' | 'editor' | 'admin' | 'super_admin';
+
 export interface AuthUser {
   email: string;
   display_name: string;
   roles: string[];
-  primary_role: 'founder' | 'admin' | 'editor' | 'viewer' | string;
+  app_role: AppRole | string;
+  primary_role: 'founder' | 'super_admin' | 'admin' | 'editor' | 'viewer' | string;
+  is_founder: boolean;
   can_view: boolean;
   can_edit: boolean;
   can_admin: boolean;
+  can_manage_users: boolean;
   auth_mode: string;
+}
+
+export interface AppUserRecord {
+  email: string;
+  display_name: string;
+  homelab_roles: string;
+  homelab_roles_list: string[];
+  app_role: AppRole;
+  is_founder: boolean;
+  first_seen_at: string;
+  last_seen_at: string;
+  updated_by: string;
+  updated_at: string;
+}
+
+export interface AuditEntry {
+  id: number;
+  actor_email: string;
+  action: string;
+  entity_type: string;
+  entity_id: string;
+  summary: string;
+  before_json: string;
+  after_json: string;
+  created_at: string;
+}
+
+export interface SnapshotRecord {
+  id: string;
+  label: string;
+  trigger_type: 'manual' | 'auto_pre_import' | 'auto_pre_rollback';
+  created_by: string;
+  created_at: string;
+  person_count: number;
+  family_count: number;
+  event_count: number;
+  db_filename: string;
+  size_bytes: number;
 }
 
 export interface Label {

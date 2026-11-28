@@ -7,17 +7,35 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 SexType = Literal["M", "F", "X", "U"]
+AppRoleType = Literal["default", "viewer", "editor", "admin", "super_admin"]
 
 
 class AuthMeResponse(BaseModel):
     email: str
     display_name: str
     roles: list[str]
+    app_role: str
     primary_role: str
+    is_founder: bool
     can_view: bool
     can_edit: bool
     can_admin: bool
+    can_manage_users: bool
     auth_mode: str
+
+
+class UserRoleUpdate(BaseModel):
+    app_role: AppRoleType
+
+
+class UserPreassignCreate(BaseModel):
+    email: str = Field(..., min_length=3, max_length=320)
+    app_role: AppRoleType = "editor"
+    display_name: str = Field(default="", max_length=200)
+
+
+class SnapshotCreate(BaseModel):
+    label: str = Field(default="", max_length=200)
 
 
 class EventCreate(BaseModel):

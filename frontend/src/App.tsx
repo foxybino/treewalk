@@ -3,7 +3,9 @@ import {
   ArrowLeftRight,
   FolderSync,
   GitFork,
+  History,
   Search,
+  Settings,
   Shield,
   TreePine,
   Users,
@@ -14,10 +16,12 @@ import { TreeCanvas } from './components/TreeCanvas';
 import { PeopleDirectory } from './components/PeopleDirectory';
 import { RelationshipFinder } from './components/RelationshipFinder';
 import { ImportExportView } from './components/ImportExportView';
+import { HistoryView } from './components/HistoryView';
+import { SettingsView } from './components/SettingsView';
 import { PersonDrawer } from './components/PersonDrawer';
 import { Avatar } from './components/Avatar';
 
-type Tab = 'tree' | 'people' | 'relationships' | 'data';
+type Tab = 'tree' | 'people' | 'relationships' | 'data' | 'history' | 'settings';
 
 export function App() {
   const [user, setUser] = useState<AuthUser | null>(null);
@@ -130,25 +134,29 @@ export function App() {
           <nav className="flex items-center gap-1 bg-parchment p-1 rounded-xl border border-stoneborder">
             {(
               [
-                ['tree', 'Tree', GitFork],
-                ['people', 'People', Users],
-                ['relationships', 'Kinship', ArrowLeftRight],
-                ['data', 'Import / Export', FolderSync],
+                ['tree', 'Tree', GitFork, true],
+                ['people', 'People', Users, true],
+                ['relationships', 'Kinship', ArrowLeftRight, true],
+                ['data', 'Import / Export', FolderSync, true],
+                ['history', 'History', History, user.can_edit],
+                ['settings', 'Settings', Settings, user.can_manage_users],
               ] as const
-            ).map(([id, label, Icon]) => (
-              <button
-                key={id}
-                onClick={() => setTab(id)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition ${
-                  tab === id
-                    ? 'bg-white text-forest-700 shadow-sm border border-stoneborder/70'
-                    : 'text-stone-600 hover:text-ink'
-                }`}
-              >
-                <Icon className="w-3.5 h-3.5" />
-                <span className="hidden md:inline">{label}</span>
-              </button>
-            ))}
+            )
+              .filter(([, , , visible]) => visible)
+              .map(([id, label, Icon]) => (
+                <button
+                  key={id}
+                  onClick={() => setTab(id)}
+                  className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition ${
+                    tab === id
+                      ? 'bg-white text-forest-700 shadow-sm border border-stoneborder/70'
+                      : 'text-stone-600 hover:text-ink'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                  <span className="hidden md:inline">{label}</span>
+                </button>
+              ))}
           </nav>
 
           {/* Quick jump search + RBAC user pill */}
@@ -241,6 +249,14 @@ export function App() {
         )}
 
         {tab === 'data' && <ImportExportView user={user} onImported={handleMutated} />}
+
+        {tab === 'history' && user.can_edit && (
+          <HistoryView user={user} onRestored={handleMutated} />
+        )}
+
+        {tab === 'settings' && user.can_manage_users && (
+          <SettingsView user={user} stats={stats} onUpdated={handleMutated} />
+        )}
       </main>
 
       {/* Slide-over Person Profile Drawer */}
