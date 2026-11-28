@@ -27,6 +27,10 @@ interface EdgeLine {
   key: string;
   d: string;
   kind: 'spouse' | 'child';
+  label: string;
+  sublabel?: string;
+  midX: number;
+  midY: number;
 }
 
 const CARD_W = 216;
@@ -54,6 +58,8 @@ export function TreeCanvas({
     }
   });
   const [draggingNodeId, setDraggingNodeId] = useState<string | null>(null);
+  const [hoveredEdgeKey, setHoveredEdgeKey] = useState<string | null>(null);
+  const [tappedEdgeKey, setTappedEdgeKey] = useState<string | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const nodeDragRef = useRef<{
     nodeId: string | null;
@@ -287,11 +293,13 @@ export function TreeCanvas({
       maxY = Math.max(maxY, p.y + CARD_H);
     }
 
-    // Build SVG connector paths
+    // Build SVG connector paths with human-readable relationship labels
     const edgeLines: EdgeLine[] = [];
     for (const f of graph.families) {
       const p1 = f.partner1_id ? pos.get(f.partner1_id) : undefined;
       const p2 = f.partner2_id ? pos.get(f.partner2_id) : undefined;
+      const p1Person = f.partner1_id ? graph.persons[f.partner1_id] : undefined;
+      const p2Person = f.partner2_id ? graph.persons[f.partner2_id] : undefined;
 
       let unionX: number | null = null;
       let unionY: number | null = null;
@@ -303,10 +311,29 @@ export function TreeCanvas({
         const y1 = left.y + CARD_H / 2;
         const x2 = right.x;
         const y2 = right.y + CARD_H / 2;
+        const relLabel =
+          f.relationship_type === 'divorced'
+            ? 'Divorced'
+            : f.relationship_type === 'married'
+              ? 'Married'
+              : f.relationship_type
+                ? f.relationship_type.charAt(0).toUpperCase() + f.relationship_type.slice(1)
+                : 'Spouses';
+        const pairNames = [p1Person?.full_name, p2Person?.full_name].filter(Boolean).join(' & ');
+        const marrBits = [
+          f.marriage_date ? `m. ${f.marriage_date}` : '',
+          f.marriage_place ? f.marriage_place.split(',')[0] : '',
+        ]
+          .filter(Boolean)
+          .join(' · ');
         edgeLines.push({
           key: `sp-${f.id}`,
           d: `M ${x1} ${y1} L ${x2} ${y2}`,
           kind: 'spouse',
+          label: pairNames ? `${relLabel}: ${pairNames}` : relLabel,
+          sublabel: marrBits || undefined,
+          midX: (x1 + x2) / 2,
+          midY: (y1 + y2) / 2,
         });
         unionX = (x1 + x2) / 2;
         unionY = (y1 + y2) / 2;
@@ -319,9 +346,13 @@ export function TreeCanvas({
       }
 
       if (unionX !== null && unionY !== null && f.child_ids.length > 0) {
+        const parentNames = [p1Person?.given_name || p1Person?.full_name, p2Person?.given_name || p2Person?.full_name]
+          .filter(Boolean)
+          .join(' & ');
         for (const cid of f.child_ids) {
           const cp = pos.get(cid);
           if (!cp) continue;
+          const childPerson = graph.persons[cid];
           const cx = cp.x + CARD_W / 2;
           const cy = cp.y;
           const midY = unionY + (cy - unionY) * 0.55;
@@ -329,6 +360,12 @@ export function TreeCanvas({
             key: `ch-${f.id}-${cid}`,
             d: `M ${unionX} ${unionY} C ${unionX} ${midY}, ${cx} ${midY}, ${cx} ${cy}`,
             kind: 'child',
+            label: parentNames
+              ? `Child of ${parentNames}`
+              : 'Parent → Child',
+            sublabel: childPerson?.full_name || undefined,
+            midX: (unionX + cx) / 2,
+            midY: (unionY + cy) / 2,
           });
         }
       }
@@ -355,8 +392,9 @@ export function TreeCanvas({
   };
 
   const handleMouseDown = (e: React.MouseEvent) => {
-    if ((e.target as HTMLElement).closest('button, select')) return;
+    if ((e.target as HTMLElement).closest('button, select, [data-edge-hit]')) return;
     if (nodeDragRef.current.nodeId) return;
+    setTappedEdgeKey(null);
     dragRef.current = {
       dragging: true,
       moved: false,
@@ -403,7 +441,7 @@ export function TreeCanvas({
 
   // Touch pan (1 finger on canvas), node drag (1 finger on card), + pinch-to-zoom (2 fingers)
   const handleTouchStart = (e: React.TouchEvent) => {
-    if ((e.target as HTMLElement).closest('button, select')) return;
+    if ((e.target as HTMLElement).closest('button, select, [data-edge-hit]')) return;
     if (e.touches.length === 2) {
       dragRef.current.dragging = false;
       nodeDragRef.current.nodeId = null;
@@ -601,23 +639,77 @@ export function TreeCanvas({
         }}
       >
         <div className="relative" style={{ width: 0, height: 0 }}>
-          {/* SVG connectors */}
+          {/* SVG connectors with interactive hover/tap hit targets */}
           <svg
-            className="overflow-visible pointer-events-none absolute top-0 left-0"
+            className="overflow-visible absolute top-0 left-0"
+            style={{ pointerEvents: 'none' }}
             width={Math.max(1, bounds.maxX - bounds.minX)}
             height={Math.max(1, bounds.maxY - bounds.minY)}
           >
-            {edges.map((e) => (
-              <path
-                key={e.key}
-                d={e.d}
-                fill="none"
-                stroke={e.kind === 'spouse' ? '#C9822B' : '#9CA3AF'}
-                strokeWidth={e.kind === 'spouse' ? 2.5 : 1.75}
-                strokeDasharray={e.kind === 'spouse' ? undefined : undefined}
-              />
-            ))}
+            {edges.map((e) => {
+              const isActive = hoveredEdgeKey === e.key || tappedEdgeKey === e.key;
+              return (
+                <g key={e.key}>
+                  <path
+                    d={e.d}
+                    fill="none"
+                    stroke={
+                      isActive
+                        ? e.kind === 'spouse'
+                          ? '#B45309'
+                          : '#1F5E4B'
+                        : e.kind === 'spouse'
+                          ? '#C9822B'
+                          : '#9CA3AF'
+                    }
+                    strokeWidth={isActive ? 3.5 : e.kind === 'spouse' ? 2.5 : 1.75}
+                    className="transition-colors"
+                  />
+                  {/* Wide transparent hit area for easy mouse hover & touch tap */}
+                  <path
+                    data-edge-hit="true"
+                    d={e.d}
+                    fill="none"
+                    stroke="transparent"
+                    strokeWidth={18}
+                    style={{ pointerEvents: 'stroke', cursor: 'pointer' }}
+                    onMouseEnter={() => setHoveredEdgeKey(e.key)}
+                    onMouseLeave={() => setHoveredEdgeKey((cur) => (cur === e.key ? null : cur))}
+                    onClick={(ev) => {
+                      ev.stopPropagation();
+                      setTappedEdgeKey((cur) => (cur === e.key ? null : e.key));
+                    }}
+                  />
+                </g>
+              );
+            })}
           </svg>
+
+          {/* Floating relationship label pill for hovered/tapped line */}
+          {(() => {
+            const activeKey = hoveredEdgeKey || tappedEdgeKey;
+            const activeEdge = activeKey ? edges.find((e) => e.key === activeKey) : undefined;
+            if (!activeEdge) return null;
+            return (
+              <div
+                style={{
+                  position: 'absolute',
+                  left: activeEdge.midX,
+                  top: activeEdge.midY,
+                  transform: 'translate(-50%, -120%)',
+                  zIndex: 30,
+                }}
+                className="pointer-events-none bg-ink/95 text-white px-3 py-1.5 rounded-xl shadow-lg text-center whitespace-nowrap border border-white/15"
+              >
+                <div className="text-xs font-semibold leading-tight">{activeEdge.label}</div>
+                {activeEdge.sublabel && (
+                  <div className="text-[11px] text-stone-300 mt-0.5 leading-tight">
+                    {activeEdge.sublabel}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
           {/* Person cards + faded ellipsis branch expanders */}
           {nodes.map((node) => {
