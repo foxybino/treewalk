@@ -14,6 +14,7 @@ OUT_ZIP = OUT_DIR / "treewalk-py.zip"
 # Modules needed inside Pyodide (pure stdlib Python + sqlite3 — no FastAPI/uvicorn required)
 INCLUDE_APP_FILES = [
     "__init__.py",
+    "config.py",
     "dates.py",
     "db.py",
     "repository.py",
