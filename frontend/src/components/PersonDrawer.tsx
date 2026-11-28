@@ -1,8 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import {
   Calendar,
+  ChevronLeft,
+  ChevronRight,
+  Download,
   Edit3,
   ExternalLink,
+  FileText,
   Focus,
   Link2,
   MapPin,
@@ -70,6 +74,9 @@ export function PersonDrawer({
     link_type: 'Web Home',
   });
 
+  // Lightbox state (index into person's file-backed media)
+  const [lightboxIdx, setLightboxIdx] = useState<number | null>(null);
+
   // Add relative modal
   const [relModal, setRelModal] = useState<'parent' | 'spouse' | 'child' | null>(null);
   const [relMode, setRelMode] = useState<'new' | 'existing'>('new');
@@ -110,12 +117,30 @@ export function PersonDrawer({
       setEditing(false);
       setShowEventForm(false);
       setShowLinkForm(false);
+      setLightboxIdx(null);
       setRelModal(null);
       loadPerson(personId);
     } else {
       setPerson(null);
+      setLightboxIdx(null);
     }
   }, [personId]);
+
+  const fileMedia = (person?.media || []).filter((m) => m.file_url);
+
+  useEffect(() => {
+    if (lightboxIdx === null) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setLightboxIdx(null);
+      else if (e.key === 'ArrowRight' && fileMedia.length > 1) {
+        setLightboxIdx((i) => (i === null ? null : (i + 1) % fileMedia.length));
+      } else if (e.key === 'ArrowLeft' && fileMedia.length > 1) {
+        setLightboxIdx((i) => (i === null ? null : (i - 1 + fileMedia.length) % fileMedia.length));
+      }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [lightboxIdx, fileMedia.length]);
 
   useEffect(() => {
     if (!relModal || relMode !== 'existing') return;
@@ -277,7 +302,18 @@ export function PersonDrawer({
             {/* Hero */}
             <div className="flex items-start gap-4">
               <div className="relative group">
-                <Avatar person={person} size="lg" />
+                {fileMedia.length > 0 && person.photo_url ? (
+                  <button
+                    type="button"
+                    onClick={() => setLightboxIdx(0)}
+                    className="block rounded-full focus:outline-none focus:ring-2 focus:ring-forest-600/40"
+                    title="View full photo"
+                  >
+                    <Avatar person={person} size="lg" />
+                  </button>
+                ) : (
+                  <Avatar person={person} size="lg" />
+                )}
                 {user.can_edit && (
                   <label className="absolute -bottom-1 -right-1 w-7 h-7 rounded-full bg-forest-600 text-white flex items-center justify-center shadow cursor-pointer hover:bg-forest-700" title="Upload photo">
                     <Upload className="w-3.5 h-3.5" />
@@ -653,29 +689,39 @@ export function PersonDrawer({
             </section>
 
             {/* Media Gallery */}
-            {person.media.length > 0 && (
+            {fileMedia.length > 0 && (
               <section className="space-y-2">
                 <h3 className="text-xs font-semibold uppercase tracking-wider text-stone-500">
-                  Photos & Media
+                  Photos &amp; Media ({fileMedia.length})
                 </h3>
                 <div className="grid grid-cols-3 gap-2">
-                  {person.media
-                    .filter((m) => m.file_url)
-                    .map((m) => (
-                      <a
+                  {fileMedia.map((m, idx) => {
+                    const isPdf = m.mime_type === 'application/pdf' || m.filename.toLowerCase().endsWith('.pdf');
+                    return (
+                      <button
                         key={m.id}
-                        href={m.file_url!}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="block aspect-square rounded-lg overflow-hidden border border-stoneborder bg-stone-100"
+                        type="button"
+                        onClick={() => setLightboxIdx(idx)}
+                        className="group relative block aspect-square rounded-lg overflow-hidden border border-stoneborder bg-stone-100 focus:outline-none focus:ring-2 focus:ring-forest-600/40"
+                        title={m.title || 'View media'}
                       >
-                        <img
-                          src={m.file_url!}
-                          alt={m.title}
-                          className="w-full h-full object-cover hover:scale-105 transition-transform"
-                        />
-                      </a>
-                    ))}
+                        {isPdf ? (
+                          <div className="w-full h-full flex flex-col items-center justify-center p-2 text-stone-600">
+                            <FileText className="w-7 h-7 text-forest-600 mb-1" />
+                            <span className="text-[10px] font-medium line-clamp-2 text-center">
+                              {m.title || 'PDF Document'}
+                            </span>
+                          </div>
+                        ) : (
+                          <img
+                            src={m.file_url!}
+                            alt={m.title}
+                            className="w-full h-full object-cover group-hover:scale-105 transition-transform"
+                          />
+                        )}
+                      </button>
+                    );
+                  })}
                 </div>
               </section>
             )}
@@ -930,6 +976,113 @@ export function PersonDrawer({
           </form>
         )}
       </div>
+
+      {/* Full-screen Media Lightbox */}
+      {lightboxIdx !== null && fileMedia[lightboxIdx] && (() => {
+        const active = fileMedia[lightboxIdx];
+        const isPdf =
+          active.mime_type === 'application/pdf' ||
+          active.filename.toLowerCase().endsWith('.pdf');
+        return (
+          <div
+            className="fixed inset-0 z-50 bg-black/90 backdrop-blur-sm flex flex-col items-center justify-center p-4 sm:p-8"
+            onClick={() => setLightboxIdx(null)}
+            role="dialog"
+            aria-modal="true"
+          >
+            {/* Top bar */}
+            <div
+              className="w-full max-w-4xl flex items-center justify-between gap-3 text-white mb-3"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="min-w-0">
+                <div className="text-sm font-medium truncate">
+                  {active.title || person?.full_name || 'Media'}
+                </div>
+                {fileMedia.length > 1 && (
+                  <div className="text-xs text-white/60">
+                    {lightboxIdx + 1} of {fileMedia.length}
+                  </div>
+                )}
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <a
+                  href={active.file_url!}
+                  download={active.title || active.filename}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1.5 text-xs font-medium px-3 py-2 rounded-lg bg-white/10 hover:bg-white/20 text-white transition"
+                >
+                  <Download className="w-3.5 h-3.5" /> Download
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setLightboxIdx(null)}
+                  className="p-2 rounded-lg bg-white/10 hover:bg-white/20 text-white transition"
+                  aria-label="Close lightbox"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+
+            {/* Content stage */}
+            <div
+              className="relative w-full max-w-4xl flex-1 flex items-center justify-center min-h-0"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {fileMedia.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setLightboxIdx((lightboxIdx - 1 + fileMedia.length) % fileMedia.length)
+                  }
+                  className="absolute left-1 sm:left-3 z-10 p-2.5 rounded-full bg-black/60 hover:bg-black/80 text-white transition"
+                  aria-label="Previous photo"
+                >
+                  <ChevronLeft className="w-6 h-6" />
+                </button>
+              )}
+
+              {isPdf ? (
+                <div className="bg-white rounded-2xl p-8 text-center max-w-sm space-y-4">
+                  <FileText className="w-12 h-12 text-forest-600 mx-auto" />
+                  <div className="font-serif text-lg font-semibold text-ink">
+                    {active.title || 'PDF Document'}
+                  </div>
+                  <p className="text-xs text-stone-500">
+                    Download this PDF to view it safely in your device viewer.
+                  </p>
+                  <a
+                    href={active.file_url!}
+                    download={active.title || active.filename}
+                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-forest-600 text-white text-sm font-medium hover:bg-forest-700"
+                  >
+                    <Download className="w-4 h-4" /> Download PDF
+                  </a>
+                </div>
+              ) : (
+                <img
+                  src={active.file_url!}
+                  alt={active.title}
+                  className="max-h-[80dvh] max-w-full object-contain rounded-xl shadow-2xl select-none"
+                />
+              )}
+
+              {fileMedia.length > 1 && (
+                <button
+                  type="button"
+                  onClick={() => setLightboxIdx((lightboxIdx + 1) % fileMedia.length)}
+                  className="absolute right-1 sm:right-3 z-10 p-2.5 rounded-full bg-black/60 hover:bg-black/80 text-white transition"
+                  aria-label="Next photo"
+                >
+                  <ChevronRight className="w-6 h-6" />
+                </button>
+              )}
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }
