@@ -1,0 +1,10 @@
+{
+  "name": "Treewalk — Family Tree Demo",
+  "short_name": "Treewalk",
+  "description": "Browser-only Pyodide PWA demo of Treewalk open-source family tree app",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#FAF8F5",
+  "theme_color": "#1F5E4B",
+  "icons": []
+}

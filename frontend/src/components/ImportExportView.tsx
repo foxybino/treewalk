@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
-import { CheckCircle2, Download, FileArchive, ShieldAlert, Upload } from 'lucide-react';
-import { api } from '../api';
+import { AlertTriangle, CheckCircle2, Download, FileArchive, ShieldAlert, Upload } from 'lucide-react';
+import { api, IS_DEMO_MODE } from '../api';
 import type { AuthUser } from '../types';
 
 interface Props {
@@ -72,6 +72,21 @@ export function ImportExportView({ user, onImported }: Props) {
 
   return (
     <div className="max-w-5xl mx-auto px-4 sm:px-6 py-8 space-y-10">
+      {IS_DEMO_MODE && (
+        <div className="p-4 rounded-2xl bg-amber-50 border border-amber-200 flex items-start gap-3 text-sm text-amber-950">
+          <AlertTriangle className="w-5 h-5 text-amberwarm shrink-0 mt-0.5" />
+          <div>
+            <div className="font-semibold">Save your work before leaving this demo</div>
+            <p className="text-xs mt-1 leading-relaxed text-amber-900">
+              This GitHub Pages PWA runs Python and SQLite entirely inside your browser via Pyodide.
+              Any files you import or edits you make stay 100% on your device (never uploaded to a server),
+              but browser storage is temporary. Download a <strong>GEDCOM 7.0 Archive (.gdz)</strong> or{' '}
+              <strong>Gramps XML</strong> export below to preserve your tree permanently.
+            </p>
+          </div>
+        </div>
+      )}
+
       {/* Export section */}
       <section className="space-y-4">
         <div>
@@ -83,10 +98,11 @@ export function ImportExportView({ user, onImported }: Props) {
 
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
           {EXPORT_FORMATS.map((fmt) => (
-            <a
+            <button
               key={fmt.id}
-              href={`/api/export/${fmt.id}`}
-              className="group bg-white rounded-2xl border border-stoneborder hover:border-forest-600 p-4 flex flex-col justify-between gap-3 shadow-sm hover:shadow transition"
+              type="button"
+              onClick={() => api.downloadExport(fmt.id)}
+              className="group bg-white rounded-2xl border border-stoneborder hover:border-forest-600 p-4 flex flex-col justify-between gap-3 shadow-sm hover:shadow transition text-left"
             >
               <div>
                 <div className="flex items-center justify-between">
@@ -96,7 +112,7 @@ export function ImportExportView({ user, onImported }: Props) {
                 <p className="text-xs text-stone-500 mt-1.5 leading-relaxed">{fmt.desc}</p>
               </div>
               <span className="text-xs font-medium text-forest-700">Download →</span>
-            </a>
+            </button>
           ))}
         </div>
       </section>

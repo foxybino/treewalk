@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowLeftRight,
+  Download,
   FolderSync,
   GitFork,
   History,
   Menu,
+  RotateCcw,
   Search,
   Settings,
   Shield,
@@ -12,7 +15,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { api } from './api';
+import { api, IS_DEMO_MODE } from './api';
 import type { AuthUser, PersonSummary, TreeGraph, TreeStats } from './types';
 import { TreeCanvas } from './components/TreeCanvas';
 import { PeopleDirectory } from './components/PeopleDirectory';
@@ -136,14 +139,62 @@ export function App() {
 
   if (!user) {
     return (
-      <div className="min-h-screen flex items-center justify-center text-sm text-stone-500">
-        Loading Treewalk…
+      <div className="min-h-screen flex flex-col items-center justify-center gap-2 text-sm text-stone-600 px-6 text-center">
+        <div className="w-10 h-10 rounded-xl bg-forest-600 text-white flex items-center justify-center shadow-sm mb-1">
+          <TreePine className="w-5 h-5 animate-pulse" />
+        </div>
+        <div className="font-serif font-semibold text-base text-ink">
+          {IS_DEMO_MODE ? 'Starting Treewalk in your browser (Pyodide)…' : 'Loading Treewalk…'}
+        </div>
+        {IS_DEMO_MODE && (
+          <p className="text-xs text-stone-500 max-w-sm">
+            Loading Python &amp; SQLite in WebAssembly. No data leaves your device.
+          </p>
+        )}
       </div>
     );
   }
 
   return (
     <div className="min-h-screen flex flex-col">
+      {/* Persistent Browser-Only PWA Demo Warning Banner */}
+      {IS_DEMO_MODE && (
+        <div className="bg-amber-50 border-b border-amber-200 text-amber-950 px-3 sm:px-4 py-2 text-xs">
+          <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <AlertTriangle className="w-4 h-4 text-amberwarm shrink-0" />
+              <span>
+                <strong>Browser-Only Demo (Pyodide PWA):</strong> Changes are saved only in this
+                browser&apos;s local storage and will be lost if you clear site data or switch
+                devices. <strong>Export regularly</strong> to keep a permanent copy.
+              </span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => api.downloadExport('gedcom7-zip')}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amberwarm text-white font-medium hover:opacity-90"
+              >
+                <Download className="w-3.5 h-3.5" /> Export Backup (.gdz)
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  if (!window.confirm('Reset the demo back to the sample Alder & Holloway tree?')) return;
+                  await api.resetDemo();
+                  setSelectedPersonId(null);
+                  setRootId(null);
+                  await loadAll(null, depths.ancestors, depths.descendants, fullTree);
+                  setRefreshKey((k) => k + 1);
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-amber-300 bg-white text-amber-900 font-medium hover:bg-amber-100"
+              >
+                <RotateCcw className="w-3.5 h-3.5" /> Reset Demo
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       {/* Top Navigation */}
       <header className="sticky top-0 z-30 bg-white/95 backdrop-blur border-b border-stoneborder">
         <div className="max-w-7xl mx-auto px-3 sm:px-4 h-16 flex items-center justify-between gap-2 sm:gap-4">

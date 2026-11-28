@@ -2,6 +2,9 @@
 
 Open-source, self-hosted family tree web application for private self-hosting.
 
+**Try the live browser-only PWA demo (Pyodide + SQLite in WebAssembly):** [`https://foxybino.github.io/treewalk/`](https://foxybino.github.io/treewalk/)
+*(Runs 100% locally in your browser — export a `.gdz` / `.ged` backup to keep your changes permanently.)*
+
 ## Features
 
 - **Interactive Family Tree**: Pan & zoom hourglass pedigree/descendant viewer with configurable generation depth and one-click re-centering.

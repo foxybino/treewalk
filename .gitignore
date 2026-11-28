@@ -18,6 +18,7 @@ venv/
 # Node / Frontend
 frontend/node_modules/
 frontend/dist/
+frontend/public/pyodide/treewalk-py.zip
 node_modules/
 dist/
 
