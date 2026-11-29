@@ -354,6 +354,13 @@ export function TreeCanvas({
           const cx = cp.x + CARD_W / 2;
           const cy = cp.y;
           const midY = unionY + (cy - unionY) * 0.55;
+          const birthStr = childPerson?.birth_date || childPerson?.birth_year || '';
+          const childSub = [
+            childPerson?.full_name || '',
+            birthStr ? `b. ${birthStr}` : '',
+          ]
+            .filter(Boolean)
+            .join(' · ');
           edgeLines.push({
             key: `ch-${f.id}-${cid}`,
             d: `M ${unionX} ${unionY} C ${unionX} ${midY}, ${cx} ${midY}, ${cx} ${cy}`,
@@ -361,7 +368,7 @@ export function TreeCanvas({
             label: parentNames
               ? `Child of ${parentNames}`
               : 'Parent → Child',
-            sublabel: childPerson?.full_name || undefined,
+            sublabel: childSub || undefined,
             midX: (unionX + cx) / 2,
             midY: (unionY + cy) / 2,
           });
