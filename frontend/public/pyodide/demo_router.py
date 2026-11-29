@@ -181,6 +181,16 @@ def handle_rpc(method: str, params_json: str) -> str:
             ev_id = repository.new_id("ev_")
             raw_date = clean_raw_date(body.get("date_raw", ""))
             etype = str(body.get("event_type", "EVEN")).strip().upper()
+            val = str(body.get("value", "")).strip()
+            if etype in {"BIRT", "DEAT", "BURI", "CREM"}:
+                dup = conn.execute(
+                    "SELECT 1 FROM events WHERE person_id = ? AND event_type = ? LIMIT 1",
+                    (pid, etype),
+                ).fetchone()
+                if dup:
+                    raise ValueError(f"This person already has a {etype} event. Edit the existing event instead.")
+            if etype == "EVEN" and not val:
+                raise ValueError("Please provide a custom label for a generic Event.")
             conn.execute(
                 """
                 INSERT INTO events (id, person_id, event_type, date_raw, date_sort, place, description, value, cause)
@@ -194,7 +204,7 @@ def handle_rpc(method: str, params_json: str) -> str:
                     date_to_sort_key(raw_date),
                     body.get("place", "").strip(),
                     body.get("description", "").strip(),
-                    body.get("value", "").strip(),
+                    val,
                     body.get("cause", "").strip(),
                 ),
             )
@@ -202,7 +212,35 @@ def handle_rpc(method: str, params_json: str) -> str:
                 conn.execute("UPDATE persons SET is_living = 0 WHERE id = ?", (pid,))
             prow = conn.execute("SELECT * FROM persons WHERE id = ?", (pid,)).fetchone()
             pname = repository.format_full_name(prow) if prow else pid
-            repository.log_audit(conn, DEMO_EMAIL, "create", "event", ev_id, f"{etype} for {pname}")
+            repository.log_audit(conn, DEMO_EMAIL, "create", "event", ev_id, f"{val or etype} for {pname}")
+            data = dict(conn.execute("SELECT * FROM events WHERE id = ?", (ev_id,)).fetchone())
+            mutated = True
+        elif method == "addFamilyEvent":
+            fid = params["familyId"]
+            body = params["payload"]
+            ev_id = repository.new_id("ev_")
+            raw_date = clean_raw_date(body.get("date_raw", ""))
+            etype = str(body.get("event_type", "MARR")).strip().upper()
+            conn.execute(
+                """
+                INSERT INTO events (id, family_id, event_type, date_raw, date_sort, place, description, value)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    ev_id,
+                    fid,
+                    etype,
+                    raw_date,
+                    date_to_sort_key(raw_date),
+                    body.get("place", "").strip(),
+                    body.get("description", "").strip(),
+                    body.get("value", "").strip(),
+                ),
+            )
+            if etype == "DIV":
+                conn.execute("UPDATE families SET relationship_type = 'divorced' WHERE id = ?", (fid,))
+            elif etype == "MARR":
+                conn.execute("UPDATE families SET relationship_type = 'married' WHERE id = ?", (fid,))
             data = dict(conn.execute("SELECT * FROM events WHERE id = ?", (ev_id,)).fetchone())
             mutated = True
         elif method == "updateEvent":

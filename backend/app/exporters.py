@@ -177,8 +177,13 @@ def export_gedcom(conn: sqlite3.Connection, version: str = "5.5.1") -> str:
 
         for ev in events_by_p.get(pid, []):
             tag = ev["event_type"].upper()
-            val = f" {ev['value']}" if ev["value"] else ""
-            lines.append(f"1 {tag}{val}")
+            if tag == "EVEN":
+                lines.append("1 EVEN")
+                if ev["value"]:
+                    lines.append(f"2 TYPE {ev['value']}")
+            else:
+                val = f" {ev['value']}" if ev["value"] else ""
+                lines.append(f"1 {tag}{val}")
             if ev["date_raw"]:
                 lines.append(f"2 DATE {to_gedcom_date(ev['date_raw'])}")
             if ev["place"]:

@@ -17,7 +17,14 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import { api, EVENT_LABELS, formatLifespan } from '../api';
+import {
+  api,
+  EVENT_LABELS,
+  FAMILY_EVENT_LABELS,
+  formatLifespan,
+  PERSON_EVENT_LABELS,
+  SINGLETON_EVENTS,
+} from '../api';
 import type { AuthUser, PersonDetail, PersonSummary } from '../types';
 import { Avatar } from './Avatar';
 
@@ -57,10 +64,11 @@ export function PersonDrawer({
   // Add / Edit event form
   const [showEventForm, setShowEventForm] = useState(false);
   const [eventForm, setEventForm] = useState({
-    event_type: 'BIRT',
+    event_type: 'RESI',
     date_raw: '',
     place: '',
     description: '',
+    value: '',
     cause: '',
   });
   const [editingEventId, setEditingEventId] = useState<string | null>(null);
@@ -69,7 +77,17 @@ export function PersonDrawer({
     date_raw: '',
     place: '',
     description: '',
+    value: '',
     cause: '',
+  });
+
+  // Add family event (Marriage / Divorce / Engagement) on a specific spouse family
+  const [famEventFamilyId, setFamEventFamilyId] = useState<string | null>(null);
+  const [famEventForm, setFamEventForm] = useState({
+    event_type: 'MARR',
+    date_raw: '',
+    place: '',
+    description: '',
   });
 
   // Add note
@@ -177,14 +195,30 @@ export function PersonDrawer({
   const handleAddEvent = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!person) return;
+    setError('');
     try {
       await api.addEvent(person.id, eventForm);
-      setEventForm({ event_type: 'RESI', date_raw: '', place: '', description: '', cause: '' });
+      setEventForm({ event_type: 'RESI', date_raw: '', place: '', description: '', value: '', cause: '' });
       setShowEventForm(false);
       await loadPerson(person.id);
       onMutated();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to add event');
+    }
+  };
+
+  const handleAddFamilyEvent = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!person || !famEventFamilyId) return;
+    setError('');
+    try {
+      await api.addFamilyEvent(famEventFamilyId, famEventForm);
+      setFamEventForm({ event_type: 'MARR', date_raw: '', place: '', description: '' });
+      setFamEventFamilyId(null);
+      await loadPerson(person.id);
+      onMutated();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to add family event');
     }
   };
 
@@ -195,6 +229,7 @@ export function PersonDrawer({
       date_raw: ev.date_raw || '',
       place: ev.place || '',
       description: ev.description || '',
+      value: ev.value || '',
       cause: ev.cause || '',
     });
   };
@@ -564,16 +599,86 @@ export function PersonDrawer({
               {/* Spouses & Children */}
               {person.spouse_families.map((sf) => (
                 <div key={sf.family_id} className="rounded-xl border border-stoneborder p-3 space-y-2 bg-parchment/40">
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-semibold text-stone-500 capitalize">
                       {sf.relationship_type === 'divorced' ? 'Former Spouse' : 'Spouse & Children'}
                     </span>
-                    {sf.events.find((e) => e.event_type === 'MARR')?.date_raw && (
-                      <span className="text-[11px] text-stone-500">
-                        m. {sf.events.find((e) => e.event_type === 'MARR')?.date_raw}
-                      </span>
-                    )}
+                    <div className="flex items-center gap-2">
+                      {sf.events.find((e) => e.event_type === 'MARR')?.date_raw && (
+                        <span className="text-[11px] text-stone-500">
+                          m. {sf.events.find((e) => e.event_type === 'MARR')?.date_raw}
+                        </span>
+                      )}
+                      {user.can_edit && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setFamEventFamilyId(
+                              famEventFamilyId === sf.family_id ? null : sf.family_id,
+                            )
+                          }
+                          className="text-[11px] font-medium text-forest-700 hover:underline"
+                        >
+                          + Marriage / Divorce
+                        </button>
+                      )}
+                    </div>
                   </div>
+                  {famEventFamilyId === sf.family_id && (
+                    <form
+                      onSubmit={handleAddFamilyEvent}
+                      className="p-2.5 rounded-lg bg-white border border-forest-600/30 space-y-2"
+                    >
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <select
+                          value={famEventForm.event_type}
+                          onChange={(e) =>
+                            setFamEventForm({ ...famEventForm, event_type: e.target.value })
+                          }
+                          className="text-base sm:text-xs border border-stoneborder rounded-lg px-2 py-1.5 bg-white"
+                        >
+                          {Object.entries(FAMILY_EVENT_LABELS).map(([k, v]) => (
+                            <option key={k} value={k}>
+                              {v}
+                            </option>
+                          ))}
+                        </select>
+                        <input
+                          type="text"
+                          placeholder="Date (e.g. 2 May 2009)"
+                          value={famEventForm.date_raw}
+                          onChange={(e) =>
+                            setFamEventForm({ ...famEventForm, date_raw: e.target.value })
+                          }
+                          className="text-base sm:text-xs border border-stoneborder rounded-lg px-2 py-1.5 bg-white"
+                        />
+                      </div>
+                      <input
+                        type="text"
+                        placeholder="Place (optional)"
+                        value={famEventForm.place}
+                        onChange={(e) =>
+                          setFamEventForm({ ...famEventForm, place: e.target.value })
+                        }
+                        className="w-full text-base sm:text-xs border border-stoneborder rounded-lg px-2 py-1.5 bg-white"
+                      />
+                      <div className="flex justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setFamEventFamilyId(null)}
+                          className="text-xs px-2.5 py-1 rounded border border-stoneborder"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="submit"
+                          className="text-xs px-2.5 py-1 rounded bg-forest-600 text-white font-medium hover:bg-forest-700"
+                        >
+                          Save
+                        </button>
+                      </div>
+                    </form>
+                  )}
                   {sf.spouse && (
                     <button
                       onClick={() => onSelectPerson(sf.spouse!.id)}
@@ -624,7 +729,29 @@ export function PersonDrawer({
               ))}
             </section>
 
-            {/* Life Timeline */}
+            {/* Life Timeline (person events + shared spouse family events) */}
+            {(() => {
+              const existingSingletons = new Set(
+                person.events
+                  .filter((e) => SINGLETON_EVENTS.has(e.event_type))
+                  .map((e) => e.event_type),
+              );
+              const combinedEvents = [
+                ...person.events.map((ev) => ({ ...ev, _spouseName: '' })),
+                ...person.spouse_families.flatMap((sf) =>
+                  sf.events.map((ev) => ({
+                    ...ev,
+                    _spouseName: sf.spouse?.full_name || '',
+                  })),
+                ),
+              ].sort((a, b) => {
+                if (!a.date_sort && !b.date_sort) return 0;
+                if (!a.date_sort) return 1;
+                if (!b.date_sort) return -1;
+                return a.date_sort.localeCompare(b.date_sort);
+              });
+
+              return (
             <section className="space-y-2.5">
               <div className="flex items-center justify-between">
                 <h3 className="text-xs font-semibold uppercase tracking-wider text-stone-500 flex items-center gap-1.5">
@@ -632,7 +759,22 @@ export function PersonDrawer({
                 </h3>
                 {user.can_edit && (
                   <button
-                    onClick={() => setShowEventForm((v) => !v)}
+                    onClick={() => {
+                      if (!showEventForm) {
+                        const firstAllowed =
+                          Object.keys(PERSON_EVENT_LABELS).find((k) => !existingSingletons.has(k)) ||
+                          'RESI';
+                        setEventForm({
+                          event_type: firstAllowed,
+                          date_raw: '',
+                          place: '',
+                          description: '',
+                          value: '',
+                          cause: '',
+                        });
+                      }
+                      setShowEventForm((v) => !v);
+                    }}
                     className="inline-flex items-center gap-1 text-xs font-medium text-forest-700 hover:underline"
                   >
                     <Plus className="w-3.5 h-3.5" /> Add Event
@@ -642,30 +784,45 @@ export function PersonDrawer({
 
               {showEventForm && (
                 <form onSubmit={handleAddEvent} className="p-3 rounded-xl bg-parchment border border-stoneborder space-y-2">
-                  <div className="grid grid-cols-2 gap-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     <select
                       value={eventForm.event_type}
                       onChange={(e) => setEventForm({ ...eventForm, event_type: e.target.value })}
-                      className="text-sm border border-stoneborder rounded-lg px-2.5 py-1.5 bg-white"
+                      className="text-base sm:text-sm border border-stoneborder rounded-lg px-2.5 py-1.5 bg-white"
                     >
-                      {Object.entries(EVENT_LABELS).map(([k, v]) => (
-                        <option key={k} value={k}>{v}</option>
-                      ))}
+                      {Object.entries(PERSON_EVENT_LABELS).map(([k, v]) => {
+                        const blocked = existingSingletons.has(k);
+                        return (
+                          <option key={k} value={k} disabled={blocked}>
+                            {blocked ? `${v} (already recorded)` : v}
+                          </option>
+                        );
+                      })}
                     </select>
                     <input
                       type="text"
                       placeholder="Date (e.g. 14 May 1952)"
                       value={eventForm.date_raw}
                       onChange={(e) => setEventForm({ ...eventForm, date_raw: e.target.value })}
-                      className="text-sm border border-stoneborder rounded-lg px-2.5 py-1.5 bg-white"
+                      className="text-base sm:text-sm border border-stoneborder rounded-lg px-2.5 py-1.5 bg-white"
                     />
                   </div>
+                  {eventForm.event_type === 'EVEN' && (
+                    <input
+                      required
+                      type="text"
+                      placeholder="Custom event label (e.g. Military Service, Naturalization)"
+                      value={eventForm.value}
+                      onChange={(e) => setEventForm({ ...eventForm, value: e.target.value })}
+                      className="w-full text-base sm:text-sm border border-stoneborder rounded-lg px-2.5 py-1.5 bg-white"
+                    />
+                  )}
                   <input
                     type="text"
                     placeholder="Place (e.g. Bergen, New Jersey, USA)"
                     value={eventForm.place}
                     onChange={(e) => setEventForm({ ...eventForm, place: e.target.value })}
-                    className="w-full text-sm border border-stoneborder rounded-lg px-2.5 py-1.5 bg-white"
+                    className="w-full text-base sm:text-sm border border-stoneborder rounded-lg px-2.5 py-1.5 bg-white"
                   />
                   <div className="flex justify-end gap-2">
                     <button
@@ -686,11 +843,17 @@ export function PersonDrawer({
               )}
 
               <div className="space-y-2">
-                {person.events.length === 0 && (
+                {combinedEvents.length === 0 && (
                   <p className="text-xs text-stone-400">No recorded events yet.</p>
                 )}
-                {person.events.map((ev) =>
-                  editingEventId === ev.id ? (
+                {combinedEvents.map((ev) => {
+                  const isFamilyEvent = Boolean(ev.family_id);
+                  const typeOptions = isFamilyEvent ? FAMILY_EVENT_LABELS : PERSON_EVENT_LABELS;
+                  const eventHeading =
+                    ev.event_type === 'EVEN' && ev.value
+                      ? ev.value
+                      : EVENT_LABELS[ev.event_type] || ev.event_type;
+                  return editingEventId === ev.id ? (
                     <form
                       key={ev.id}
                       onSubmit={handleSaveEventEdit}
@@ -704,11 +867,15 @@ export function PersonDrawer({
                           }
                           className="text-base sm:text-sm border border-stoneborder rounded-lg px-2.5 py-1.5 bg-white"
                         >
-                          {Object.entries(EVENT_LABELS).map(([k, v]) => (
-                            <option key={k} value={k}>
-                              {v}
-                            </option>
-                          ))}
+                          {Object.entries(typeOptions).map(([k, v]) => {
+                            const blocked =
+                              !isFamilyEvent && k !== ev.event_type && existingSingletons.has(k);
+                            return (
+                              <option key={k} value={k} disabled={blocked}>
+                                {blocked ? `${v} (already recorded)` : v}
+                              </option>
+                            );
+                          })}
                         </select>
                         <input
                           type="text"
@@ -720,6 +887,18 @@ export function PersonDrawer({
                           className="text-base sm:text-sm border border-stoneborder rounded-lg px-2.5 py-1.5 bg-white"
                         />
                       </div>
+                      {editEventForm.event_type === 'EVEN' && (
+                        <input
+                          required
+                          type="text"
+                          placeholder="Custom event label"
+                          value={editEventForm.value}
+                          onChange={(e) =>
+                            setEditEventForm({ ...editEventForm, value: e.target.value })
+                          }
+                          className="w-full text-base sm:text-sm border border-stoneborder rounded-lg px-2.5 py-1.5 bg-white"
+                        />
+                      )}
                       <input
                         type="text"
                         placeholder="Place (e.g. Bergen, New Jersey, USA)"
@@ -772,7 +951,10 @@ export function PersonDrawer({
                     >
                       <div className="min-w-0 flex-1">
                         <div className="text-xs font-semibold text-forest-700">
-                          {EVENT_LABELS[ev.event_type] || ev.event_type}
+                          {eventHeading}
+                          {ev._spouseName && (
+                            <span className="text-stone-500 font-normal"> (with {ev._spouseName})</span>
+                          )}
                           {ev.date_raw && <span className="text-ink font-normal"> · {ev.date_raw}</span>}
                         </div>
                         {ev.place && (
@@ -780,9 +962,13 @@ export function PersonDrawer({
                             <MapPin className="w-3 h-3 shrink-0" /> {ev.place}
                           </div>
                         )}
-                        {(ev.description || ev.value || ev.cause) && (
+                        {(ev.description || (ev.event_type !== 'EVEN' && ev.value) || ev.cause) && (
                           <div className="text-xs text-stone-600 mt-1">
-                            {[ev.description, ev.value, ev.cause ? `Cause: ${ev.cause}` : '']
+                            {[
+                              ev.description,
+                              ev.event_type !== 'EVEN' ? ev.value : '',
+                              ev.cause ? `Cause: ${ev.cause}` : '',
+                            ]
                               .filter(Boolean)
                               .join(' · ')}
                           </div>
@@ -807,10 +993,12 @@ export function PersonDrawer({
                         </div>
                       )}
                     </div>
-                  ),
-                )}
+                  );
+                })}
               </div>
             </section>
+              );
+            })()}
 
             {/* Media Gallery */}
             {fileMedia.length > 0 && (
@@ -1074,14 +1262,22 @@ export function PersonDrawer({
                 className="w-full text-sm border border-stoneborder rounded-lg px-3 py-2"
               />
             </div>
-            <label className="flex items-center gap-2 text-sm text-stone-700">
-              <input
-                type="checkbox"
-                checked={editForm.is_living}
-                onChange={(e) => setEditForm({ ...editForm, is_living: e.target.checked })}
-              />
-              Living
-            </label>
+            {(() => {
+              const hasDeath = person.events.some((ev) => ev.event_type === 'DEAT');
+              return (
+                <label
+                  className={`flex items-center gap-2 text-sm ${hasDeath ? 'text-stone-400' : 'text-stone-700'}`}
+                >
+                  <input
+                    type="checkbox"
+                    checked={hasDeath ? false : editForm.is_living}
+                    disabled={hasDeath}
+                    onChange={(e) => setEditForm({ ...editForm, is_living: e.target.checked })}
+                  />
+                  {hasDeath ? 'Living (disabled — Death event recorded)' : 'Living'}
+                </label>
+              );
+            })()}
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"

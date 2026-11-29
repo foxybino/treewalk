@@ -598,6 +598,64 @@ def test_event_audit_summary_edit_and_full_tree(client: TestClient):
     assert gp["id"] in expanded["persons"]
 
 
+def test_event_validation_custom_label_and_shared_marriage(client: TestClient):
+    p = client.post(
+        "/api/persons",
+        headers=ADMIN_HEADERS,
+        json={"given_name": "Clara", "surname": "Fox", "sex": "F", "is_living": True},
+    ).json()
+
+    # Duplicate singleton event (BIRT) rejected
+    assert (
+        client.post(
+            f"/api/persons/{p['id']}/events",
+            headers=ADMIN_HEADERS,
+            json={"event_type": "BIRT", "date_raw": "1950"},
+        ).status_code
+        == 201
+    )
+    dup_birt = client.post(
+        f"/api/persons/{p['id']}/events",
+        headers=ADMIN_HEADERS,
+        json={"event_type": "BIRT", "date_raw": "1951"},
+    )
+    assert dup_birt.status_code == 400
+
+    # Death event forces is_living=False and prevents re-enabling is_living
+    assert (
+        client.post(
+            f"/api/persons/{p['id']}/events",
+            headers=ADMIN_HEADERS,
+            json={"event_type": "DEAT", "date_raw": "2020"},
+        ).status_code
+        == 201
+    )
+    upd = client.put(
+        f"/api/persons/{p['id']}",
+        headers=ADMIN_HEADERS,
+        json={"is_living": True},
+    ).json()
+    assert upd["is_living"] is False
+
+    # Generic EVEN requires custom label and exports as 2 TYPE
+    no_label = client.post(
+        f"/api/persons/{p['id']}/events",
+        headers=ADMIN_HEADERS,
+        json={"event_type": "EVEN", "date_raw": "1975"},
+    )
+    assert no_label.status_code == 400
+
+    custom = client.post(
+        f"/api/persons/{p['id']}/events",
+        headers=ADMIN_HEADERS,
+        json={"event_type": "EVEN", "value": "Naturalization", "date_raw": "1975"},
+    )
+    assert custom.status_code == 201
+    g7 = client.get("/api/export/gedcom7", headers=MEMBER_HEADERS).text
+    assert "1 EVEN\n2 TYPE Naturalization" in g7
+
+
+
 
 
 

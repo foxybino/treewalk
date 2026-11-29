@@ -38,6 +38,7 @@ from .schemas import (
 SAFE_IMAGE_MIMES = {"image/jpeg", "image/png", "image/gif", "image/webp"}
 SAFE_SERVE_MIMES = SAFE_IMAGE_MIMES | {"application/pdf"}
 UPLOAD_CHUNK_SIZE = 64 * 1024
+SINGLETON_PERSON_EVENTS = {"BIRT", "DEAT", "BURI", "CREM"}
 
 EVENT_NAMES = {
     "BIRT": "Birth",
@@ -66,8 +67,14 @@ def _event_summary(
     subject_name: str = "",
     date_raw: str = "",
     place: str = "",
+    custom_label: str = "",
 ) -> str:
-    label = EVENT_NAMES.get(event_type.upper(), event_type.upper())
+    etype = event_type.upper()
+    label = (
+        custom_label.strip()
+        if etype == "EVEN" and custom_label.strip()
+        else EVENT_NAMES.get(etype, etype)
+    )
     head = f"{label} for {subject_name}" if subject_name else label
     details = ", ".join(p for p in (date_raw.strip(), place.strip()) if p)
     return f"{head} ({details})" if details else head
@@ -479,9 +486,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         s: Settings = Depends(get_settings),
     ) -> dict[str, Any]:
         with get_db(s) as conn:
-            detail = repository.update_person(
-                conn, person_id, body.model_dump(exclude_unset=True), user.email
-            )
+            updates = body.model_dump(exclude_unset=True)
+            if updates.get("is_living") is True:
+                has_deat = conn.execute(
+                    "SELECT 1 FROM events WHERE person_id = ? AND event_type = 'DEAT' LIMIT 1",
+                    (person_id,),
+                ).fetchone()
+                if has_deat:
+                    updates["is_living"] = False
+            detail = repository.update_person(conn, person_id, updates, user.email)
             if not detail:
                 raise HTTPException(status_code=404, detail="Person not found")
             return detail
@@ -623,6 +636,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             desc = body.description.strip()
             val = body.value.strip()
             cause = body.cause.strip()
+            if etype in SINGLETON_PERSON_EVENTS:
+                dup = conn.execute(
+                    "SELECT 1 FROM events WHERE person_id = ? AND event_type = ? LIMIT 1",
+                    (person_id, etype),
+                ).fetchone()
+                if dup:
+                    label = EVENT_NAMES.get(etype, etype)
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"This person already has a {label} event. Edit the existing event instead.",
+                    )
+            if etype == "EVEN" and not val:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Please provide a custom label for a generic Event.",
+                )
             conn.execute(
                 """
                 INSERT INTO events (id, person_id, event_type, date_raw, date_sort, place, description, value, cause)
@@ -649,10 +678,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "create",
                 "event",
                 ev_id,
-                _event_summary(etype, person_name, raw_date, place),
+                _event_summary(etype, person_name, raw_date, place, custom_label=val),
                 after={
                     "person": person_name,
                     "event_type": etype,
+                    "label": val,
                     "date_raw": raw_date,
                     "place": place,
                     "description": desc,
@@ -687,6 +717,32 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "cause": row["cause"],
             }
             data = body.model_dump(exclude_unset=True)
+            next_type = (
+                data["event_type"].strip().upper()
+                if data.get("event_type") is not None
+                else row["event_type"]
+            )
+            next_val = (
+                data["value"].strip()
+                if data.get("value") is not None
+                else row["value"]
+            )
+            if row["person_id"] and next_type in SINGLETON_PERSON_EVENTS:
+                dup = conn.execute(
+                    "SELECT 1 FROM events WHERE person_id = ? AND event_type = ? AND id != ? LIMIT 1",
+                    (row["person_id"], next_type, event_id),
+                ).fetchone()
+                if dup:
+                    label = EVENT_NAMES.get(next_type, next_type)
+                    raise HTTPException(
+                        status_code=400,
+                        detail=f"This person already has a {label} event. Edit the existing event instead.",
+                    )
+            if next_type == "EVEN" and not next_val:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Please provide a custom label for a generic Event.",
+                )
             fields: list[str] = []
             values: list[Any] = []
             for k in ("event_type", "place", "description", "value", "cause"):
@@ -719,6 +775,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         subject_name,
                         updated["date_raw"],
                         updated["place"],
+                        custom_label=updated["value"],
                     ),
                     before=before_state,
                     after={
@@ -1021,7 +1078,30 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     body.value.strip(),
                 ),
             )
-            repository.log_audit(conn, user.email, "create", "family_event", ev_id, body.event_type)
+            if body.event_type.strip().upper() == "DIV":
+                conn.execute(
+                    "UPDATE families SET relationship_type = 'divorced' WHERE id = ?",
+                    (family_id,),
+                )
+            elif body.event_type.strip().upper() == "MARR":
+                conn.execute(
+                    "UPDATE families SET relationship_type = 'married' WHERE id = ?",
+                    (family_id,),
+                )
+            repository.log_audit(
+                conn,
+                user.email,
+                "create",
+                "family_event",
+                ev_id,
+                _event_summary(body.event_type, "", raw_date, body.place.strip()),
+                after={
+                    "family_id": family_id,
+                    "event_type": body.event_type.strip().upper(),
+                    "date_raw": raw_date,
+                    "place": body.place.strip(),
+                },
+            )
             return dict(conn.execute("SELECT * FROM events WHERE id = ?", (ev_id,)).fetchone())
 
     # ------------------------------------------------------------------

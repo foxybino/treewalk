@@ -164,6 +164,15 @@ export const api = {
           body: JSON.stringify(payload),
         }),
 
+  addFamilyEvent: (familyId: string, payload: Record<string, unknown>) =>
+    IS_DEMO_MODE
+      ? pyodideRpc<EventRecord>('addFamilyEvent', { familyId, payload })
+      : request<EventRecord>(`/api/families/${encodeURIComponent(familyId)}/events`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        }),
+
   updateEvent: (eventId: string, payload: Record<string, unknown>) =>
     IS_DEMO_MODE
       ? pyodideRpc<EventRecord>('updateEvent', { eventId, payload })
@@ -339,7 +348,9 @@ export const api = {
       : request<void>(`/api/snapshots/${encodeURIComponent(snapshotId)}`, { method: 'DELETE' }),
 };
 
-export const EVENT_LABELS: Record<string, string> = {
+export const SINGLETON_EVENTS = new Set(['BIRT', 'DEAT', 'BURI', 'CREM']);
+
+export const PERSON_EVENT_LABELS: Record<string, string> = {
   BIRT: 'Birth',
   DEAT: 'Death',
   CHR: 'Christening',
@@ -350,14 +361,22 @@ export const EVENT_LABELS: Record<string, string> = {
   OCCU: 'Occupation',
   GRAD: 'Graduation',
   CENS: 'Census',
-  MARR: 'Marriage',
-  DIV: 'Divorce',
-  ENGA: 'Engagement',
   ADOP: 'Adoption',
   IMMI: 'Immigration',
   EMIG: 'Emigration',
   RETI: 'Retirement',
-  EVEN: 'Event',
+  EVEN: 'Custom Event',
+};
+
+export const FAMILY_EVENT_LABELS: Record<string, string> = {
+  MARR: 'Marriage',
+  DIV: 'Divorce',
+  ENGA: 'Engagement',
+};
+
+export const EVENT_LABELS: Record<string, string> = {
+  ...PERSON_EVENT_LABELS,
+  ...FAMILY_EVENT_LABELS,
 };
 
 export function formatLifespan(p: Pick<PersonSummary, 'birth_year' | 'death_year' | 'has_death'>): string {
