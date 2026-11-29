@@ -561,7 +561,39 @@ export function PersonDrawer({
               {/* Parents & Siblings */}
               {person.parent_families.map((pf) => (
                 <div key={pf.family_id} className="rounded-xl border border-stoneborder p-3 space-y-2 bg-parchment/40">
-                  <div className="text-xs font-semibold text-stone-500">Parents</div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-stone-500">Parents</span>
+                    {user.can_edit && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const parentNames = pf.parents.map((p) => p.full_name).join(' & ');
+                          const label = parentNames ? ` (${parentNames})` : '';
+                          if (
+                            !window.confirm(
+                              `Unlink ${person.full_name} from this parent family${label}?`,
+                            )
+                          ) {
+                            return;
+                          }
+                          try {
+                            await api.removeFamilyChild(pf.family_id, person.id);
+                            await loadPerson(person.id);
+                            onMutated();
+                          } catch (err) {
+                            setError(
+                              err instanceof Error ? err.message : 'Failed to unlink parent family',
+                            );
+                          }
+                        }}
+                        className="p-1 text-stone-400 hover:text-red-600 rounded"
+                        title="Unlink from these parents"
+                        aria-label="Unlink from these parents"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
                   <div className="flex flex-wrap gap-2">
                     {pf.parents.map((p) => (
                       <button
@@ -610,17 +642,55 @@ export function PersonDrawer({
                         </span>
                       )}
                       {user.can_edit && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setFamEventFamilyId(
-                              famEventFamilyId === sf.family_id ? null : sf.family_id,
-                            )
-                          }
-                          className="text-[11px] font-medium text-forest-700 hover:underline"
-                        >
-                          + Marriage / Divorce
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setFamEventFamilyId(
+                                famEventFamilyId === sf.family_id ? null : sf.family_id,
+                              )
+                            }
+                            className="text-[11px] font-medium text-forest-700 hover:underline"
+                          >
+                            + Marriage / Divorce
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const spouseLabel = sf.spouse ? ` with ${sf.spouse.full_name}` : '';
+                              const childNote =
+                                sf.children.length > 0
+                                  ? ` and unlink ${sf.children.length} ${sf.children.length === 1 ? 'child' : 'children'}`
+                                  : '';
+                              if (
+                                !window.confirm(
+                                  `Remove this family connection${spouseLabel}${childNote}? The individual people will not be deleted.`,
+                                )
+                              ) {
+                                return;
+                              }
+                              try {
+                                await api.deleteFamily(sf.family_id);
+                                if (famEventFamilyId === sf.family_id) {
+                                  setFamEventFamilyId(null);
+                                }
+                                await loadPerson(person.id);
+                                onMutated();
+                              } catch (err) {
+                                setError(
+                                  err instanceof Error
+                                    ? err.message
+                                    : 'Failed to remove family connection',
+                                );
+                              }
+                            }}
+                            className="p-1 text-stone-400 hover:text-red-600 rounded"
+                            title="Remove family connection"
+                            aria-label="Remove family connection"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </>
                       )}
                     </div>
                   </div>

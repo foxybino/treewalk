@@ -1007,10 +1007,25 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         s: Settings = Depends(get_settings),
     ) -> Response:
         with get_db(s) as conn:
-            res = conn.execute("DELETE FROM families WHERE id = ?", (family_id,))
-            if res.rowcount == 0:
+            fam = conn.execute(
+                "SELECT partner1_id, partner2_id FROM families WHERE id = ?",
+                (family_id,),
+            ).fetchone()
+            if not fam:
                 raise HTTPException(status_code=404, detail="Family not found")
-            repository.log_audit(conn, user.email, "delete", "family", family_id, "")
+            names: list[str] = []
+            for pid in (fam["partner1_id"], fam["partner2_id"]):
+                if pid:
+                    p = conn.execute(
+                        "SELECT given_name, surname FROM persons WHERE id = ?",
+                        (pid,),
+                    ).fetchone()
+                    if p:
+                        full = f"{p['given_name']} {p['surname']}".strip()
+                        if full:
+                            names.append(full)
+            conn.execute("DELETE FROM families WHERE id = ?", (family_id,))
+            repository.log_audit(conn, user.email, "delete", "family", family_id, " & ".join(names))
         return Response(status_code=status.HTTP_204_NO_CONTENT)
 
     @app.post("/api/families/{family_id}/children", status_code=status.HTTP_201_CREATED)
