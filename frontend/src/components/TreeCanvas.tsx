@@ -558,12 +558,8 @@ export function TreeCanvas({
   if (!graph.root_id || nodes.length === 0) {
     return (
       <div className="h-[calc(100dvh-130px)] flex flex-col items-center justify-center text-center px-6">
-        <div className="w-16 h-16 rounded-2xl bg-forest-50 text-forest-600 flex items-center justify-center mb-4">
-          <Maximize2 className="w-8 h-8" />
-        </div>
-        <h2 className="font-serif text-2xl font-semibold text-ink mb-2">Your tree is ready to grow</h2>
-        <p className="text-stone-600 max-w-md">
-          Add your first family member from the People tab, or import an existing GEDCOM or MacFamilyTree (.mftpkg) file.
+        <p className="text-sm text-stone-500 max-w-md">
+          No people in this tree yet. Add a person from the menu or import a GEDCOM or MacFamilyTree (.mftpkg) file.
         </p>
       </div>
     );

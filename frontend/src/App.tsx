@@ -260,7 +260,9 @@ export function App() {
                 {stats?.tree_name || 'Treewalk'}
               </div>
               <div className="text-[11px] text-stone-500">
-                {stats ? `${stats.persons} people · ${stats.families} families` : 'Family Archive'}
+                {stats && typeof stats.persons === 'number' && typeof stats.families === 'number'
+                  ? `${stats.persons} people · ${stats.families} families`
+                  : 'Family Archive'}
               </div>
             </div>
           </button>

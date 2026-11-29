@@ -30,6 +30,16 @@ interface PyodideInstance {
 
 let pyodidePromise: Promise<PyodideInstance> | null = null;
 let demoGedCache = '';
+let rpcQueue: Promise<unknown> = Promise.resolve();
+
+function enqueueRpc<T>(task: () => Promise<T>): Promise<T> {
+  const next = rpcQueue.then(task, task);
+  rpcQueue = next.then(
+    () => undefined,
+    () => undefined,
+  );
+  return next;
+}
 
 function openIdb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -139,33 +149,42 @@ demo_router.init_db(raw, _tw_demo_ged)
 }
 
 export async function pyodideRpc<T>(method: string, params: Record<string, unknown> = {}): Promise<T> {
-  const py = await getPyodide();
-  py.globals.set('_tw_method', method);
-  py.globals.set('_tw_params', JSON.stringify(params));
-  const rawResult = (await py.runPythonAsync(
-    `demo_router.handle_rpc(_tw_method, _tw_params)`,
-  )) as string;
-  const parsed = JSON.parse(rawResult) as { ok: boolean; data?: T; mutated?: boolean; error?: string };
-  if (!parsed.ok) {
-    throw new Error(parsed.error || 'Pyodide operation failed');
-  }
-  if (parsed.mutated) {
+  return enqueueRpc(async () => {
+    const py = await getPyodide();
+    py.globals.set('_tw_method', method);
+    py.globals.set('_tw_params', JSON.stringify(params));
+    const rawResult = (await py.runPythonAsync(
+      `demo_router.handle_rpc(_tw_method, _tw_params)`,
+    )) as string;
+    const parsed = JSON.parse(rawResult) as {
+      ok: boolean;
+      data?: T;
+      mutated?: boolean;
+      error?: string;
+    };
+    if (!parsed.ok) {
+      throw new Error(parsed.error || 'Pyodide operation failed');
+    }
+    if (parsed.mutated) {
+      const dumped = (await py.runPythonAsync(`demo_router.dump_db_bytes()`)) as {
+        toJs: () => Uint8Array;
+      };
+      await saveDbBytes(dumped.toJs());
+    }
+    return parsed.data as T;
+  });
+}
+
+export async function resetPyodideDemo(): Promise<void> {
+  return enqueueRpc(async () => {
+    const py = await getPyodide();
+    py.globals.set('_tw_demo_ged', demoGedCache);
+    await py.runPythonAsync(`demo_router.reset_demo(_tw_demo_ged)`);
     const dumped = (await py.runPythonAsync(`demo_router.dump_db_bytes()`)) as {
       toJs: () => Uint8Array;
     };
     await saveDbBytes(dumped.toJs());
-  }
-  return parsed.data as T;
-}
-
-export async function resetPyodideDemo(): Promise<void> {
-  const py = await getPyodide();
-  py.globals.set('_tw_demo_ged', demoGedCache);
-  await py.runPythonAsync(`demo_router.reset_demo(_tw_demo_ged)`);
-  const dumped = (await py.runPythonAsync(`demo_router.dump_db_bytes()`)) as {
-    toJs: () => Uint8Array;
-  };
-  await saveDbBytes(dumped.toJs());
+  });
 }
 
 export async function fileToBase64(file: File): Promise<string> {
