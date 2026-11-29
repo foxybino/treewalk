@@ -428,7 +428,6 @@ export function App() {
             }}
             onExpandPerson={handleExpandPerson}
             onSelectPerson={setSelectedPersonId}
-            onFocusPerson={handleFocusInTree}
           />
         )}
 

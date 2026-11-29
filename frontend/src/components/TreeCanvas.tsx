@@ -1,5 +1,5 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { Focus, Maximize2, Minus, MoreHorizontal, Plus, RotateCcw } from 'lucide-react';
+import { Info, Maximize2, Minus, MoreHorizontal, Plus, RotateCcw } from 'lucide-react';
 import type { PersonSummary, TreeFamilyEdge, TreeGraph } from '../types';
 import { formatLifespan } from '../api';
 import { Avatar } from './Avatar';
@@ -11,7 +11,6 @@ interface Props {
   onToggleFullTree: (full: boolean) => void;
   onExpandPerson: (personId: string) => void;
   onSelectPerson: (personId: string) => void;
-  onFocusPerson: (personId: string) => void;
 }
 
 interface PositionedNode {
@@ -45,7 +44,6 @@ export function TreeCanvas({
   onToggleFullTree,
   onExpandPerson,
   onSelectPerson,
-  onFocusPerson,
 }: Props) {
   const [zoom, setZoom] = useState(0.95);
   const [pan, setPan] = useState({ x: 0, y: 0 });
@@ -827,18 +825,20 @@ export function TreeCanvas({
                       </div>
                     )}
                   </div>
-                  {!node.isRoot && (
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onFocusPerson(node.id);
-                      }}
-                      title="Center tree on this person"
-                      className="opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity p-2 sm:p-1.5 rounded-lg bg-forest-50 text-forest-700 hover:bg-forest-100"
-                    >
-                      <Focus className="w-3.5 h-3.5" />
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    onMouseDown={(e) => e.stopPropagation()}
+                    onTouchStart={(e) => e.stopPropagation()}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onSelectPerson(node.id);
+                    }}
+                    title={`View details for ${node.person.full_name}`}
+                    aria-label={`View details for ${node.person.full_name}`}
+                    className="p-2 sm:p-1.5 rounded-lg bg-forest-50 text-forest-700 hover:bg-forest-100 shrink-0 transition"
+                  >
+                    <Info className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
+                  </button>
                 </div>
 
                 {/* Faded downward kinship line + ellipsis expander for hidden descendants/spouses */}
