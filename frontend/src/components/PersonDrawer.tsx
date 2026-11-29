@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   Calendar,
   ChevronLeft,
   ChevronRight,
@@ -11,6 +12,7 @@ import {
   Link2,
   MapPin,
   Plus,
+  ShieldAlert,
   Trash2,
   Upload,
   UserPlus,
@@ -25,7 +27,7 @@ import {
   PERSON_EVENT_LABELS,
   SINGLETON_EVENTS,
 } from '../api';
-import type { AuthUser, PersonDetail, PersonSummary } from '../types';
+import type { AuthUser, PersonDetail, PersonSummary, RemovalImpact } from '../types';
 import { Avatar } from './Avatar';
 
 interface Props {
@@ -103,6 +105,16 @@ export function PersonDrawer({
 
   // Lightbox state (index into person's file-backed media)
   const [lightboxIdx, setLightboxIdx] = useState<number | null>(null);
+
+  // Removal impact confirmation modal
+  const [pendingRemoval, setPendingRemoval] = useState<{
+    title: string;
+    description: string;
+    confirmLabel: string;
+    impact: RemovalImpact;
+    onConfirm: () => Promise<void>;
+  } | null>(null);
+  const [removing, setRemoving] = useState(false);
 
   // Add relative modal
   const [relModal, setRelModal] = useState<'parent' | 'spouse' | 'child' | null>(null);
@@ -324,12 +336,37 @@ export function PersonDrawer({
     }
   };
 
+  const openRemovalModal = async (
+    fetchImpact: () => Promise<RemovalImpact>,
+    opts: {
+      title: string;
+      description: string;
+      confirmLabel: string;
+      onConfirm: () => Promise<void>;
+    },
+  ) => {
+    setError('');
+    try {
+      const impact = await fetchImpact();
+      setPendingRemoval({ ...opts, impact });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to analyze removal impact');
+    }
+  };
+
   const handleDeletePerson = async () => {
     if (!person) return;
-    if (!window.confirm(`Delete ${person.full_name} from the family tree?`)) return;
-    await api.deletePerson(person.id);
-    onMutated();
-    onClose();
+    await openRemovalModal(() => api.personDeleteImpact(person.id), {
+      title: `Delete ${person.full_name}?`,
+      description:
+        'This permanently deletes this person, their personal events, notes, and links from the family tree.',
+      confirmLabel: 'Delete Person',
+      onConfirm: async () => {
+        await api.deletePerson(person.id);
+        onMutated();
+        onClose();
+      },
+    });
   };
 
   return (
@@ -566,25 +603,22 @@ export function PersonDrawer({
                     {user.can_edit && (
                       <button
                         type="button"
-                        onClick={async () => {
+                        onClick={() => {
                           const parentNames = pf.parents.map((p) => p.full_name).join(' & ');
                           const label = parentNames ? ` (${parentNames})` : '';
-                          if (
-                            !window.confirm(
-                              `Unlink ${person.full_name} from this parent family${label}?`,
-                            )
-                          ) {
-                            return;
-                          }
-                          try {
-                            await api.removeFamilyChild(pf.family_id, person.id);
-                            await loadPerson(person.id);
-                            onMutated();
-                          } catch (err) {
-                            setError(
-                              err instanceof Error ? err.message : 'Failed to unlink parent family',
-                            );
-                          }
+                          void openRemovalModal(
+                            () => api.familyChildUnlinkImpact(pf.family_id, person.id),
+                            {
+                              title: 'Unlink from parent family?',
+                              description: `Unlink ${person.full_name} from this parent family${label}. No people will be deleted.`,
+                              confirmLabel: 'Unlink Parents',
+                              onConfirm: async () => {
+                                await api.removeFamilyChild(pf.family_id, person.id);
+                                await loadPerson(person.id);
+                                onMutated();
+                              },
+                            },
+                          );
                         }}
                         className="p-1 text-stone-400 hover:text-red-600 rounded"
                         title="Unlink from these parents"
@@ -656,33 +690,21 @@ export function PersonDrawer({
                           </button>
                           <button
                             type="button"
-                            onClick={async () => {
+                            onClick={() => {
                               const spouseLabel = sf.spouse ? ` with ${sf.spouse.full_name}` : '';
-                              const childNote =
-                                sf.children.length > 0
-                                  ? ` and unlink ${sf.children.length} ${sf.children.length === 1 ? 'child' : 'children'}`
-                                  : '';
-                              if (
-                                !window.confirm(
-                                  `Remove this family connection${spouseLabel}${childNote}? The individual people will not be deleted.`,
-                                )
-                              ) {
-                                return;
-                              }
-                              try {
-                                await api.deleteFamily(sf.family_id);
-                                if (famEventFamilyId === sf.family_id) {
-                                  setFamEventFamilyId(null);
-                                }
-                                await loadPerson(person.id);
-                                onMutated();
-                              } catch (err) {
-                                setError(
-                                  err instanceof Error
-                                    ? err.message
-                                    : 'Failed to remove family connection',
-                                );
-                              }
+                              void openRemovalModal(() => api.familyDeleteImpact(sf.family_id), {
+                                title: 'Remove family connection?',
+                                description: `Remove this family connection${spouseLabel}. The individual people will not be deleted.`,
+                                confirmLabel: 'Remove Family',
+                                onConfirm: async () => {
+                                  await api.deleteFamily(sf.family_id);
+                                  if (famEventFamilyId === sf.family_id) {
+                                    setFamEventFamilyId(null);
+                                  }
+                                  await loadPerson(person.id);
+                                  onMutated();
+                                },
+                              });
                             }}
                             className="p-1 text-stone-400 hover:text-red-600 rounded"
                             title="Remove family connection"
@@ -779,13 +801,25 @@ export function PersonDrawer({
                             </button>
                             {user.can_edit && (
                               <button
-                                onClick={async () => {
-                                  await api.removeFamilyChild(sf.family_id, c.id);
-                                  await loadPerson(person.id);
-                                  onMutated();
+                                type="button"
+                                onClick={() => {
+                                  void openRemovalModal(
+                                    () => api.familyChildUnlinkImpact(sf.family_id, c.id),
+                                    {
+                                      title: `Unlink ${c.full_name}?`,
+                                      description: `Remove ${c.full_name} as a child from this family connection. ${c.full_name} will not be deleted.`,
+                                      confirmLabel: 'Unlink Child',
+                                      onConfirm: async () => {
+                                        await api.removeFamilyChild(sf.family_id, c.id);
+                                        await loadPerson(person.id);
+                                        onMutated();
+                                      },
+                                    },
+                                  );
                                 }}
                                 className="p-1 text-stone-400 hover:text-red-600"
                                 title="Unlink child"
+                                aria-label={`Unlink ${c.full_name}`}
                               >
                                 <X className="w-3.5 h-3.5" />
                               </button>
@@ -1473,6 +1507,92 @@ export function PersonDrawer({
           </div>
         );
       })()}
+
+      {/* Removal Impact Confirmation / Block Modal */}
+      {pendingRemoval && (
+        <div
+          className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => !removing && setPendingRemoval(null)}
+        >
+          <div
+            className="bg-white rounded-2xl border border-stoneborder shadow-2xl max-w-md w-full p-5 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-3">
+              <div
+                className={`p-2 rounded-xl shrink-0 ${
+                  pendingRemoval.impact.blocked
+                    ? 'bg-red-50 text-red-600'
+                    : pendingRemoval.impact.warnings.length > 0
+                      ? 'bg-amber-50 text-amber-600'
+                      : 'bg-stone-100 text-stone-600'
+                }`}
+              >
+                {pendingRemoval.impact.blocked ? (
+                  <ShieldAlert className="w-5 h-5" />
+                ) : (
+                  <AlertTriangle className="w-5 h-5" />
+                )}
+              </div>
+              <div className="min-w-0 flex-1">
+                <h3 className="font-serif text-lg font-semibold text-ink">
+                  {pendingRemoval.impact.blocked ? 'Action Blocked' : pendingRemoval.title}
+                </h3>
+                <p className="text-xs text-stone-600 mt-1">
+                  {pendingRemoval.impact.blocked
+                    ? pendingRemoval.impact.block_reason
+                    : pendingRemoval.description}
+                </p>
+              </div>
+            </div>
+
+            {!pendingRemoval.impact.blocked && pendingRemoval.impact.warnings.length > 0 && (
+              <div className="rounded-xl bg-amber-50 border border-amber-200 p-3 space-y-1.5">
+                <div className="text-xs font-semibold text-amber-900">
+                  Impact on your family tree:
+                </div>
+                <ul className="list-disc pl-4 space-y-1 text-xs text-amber-900/90">
+                  {pendingRemoval.impact.warnings.map((w, idx) => (
+                    <li key={idx}>{w}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={removing}
+                onClick={() => setPendingRemoval(null)}
+                className="px-3.5 py-2 rounded-lg border border-stoneborder text-xs font-medium text-ink hover:bg-stone-50 disabled:opacity-50"
+              >
+                {pendingRemoval.impact.blocked ? 'Close' : 'Cancel'}
+              </button>
+              {!pendingRemoval.impact.blocked && (
+                <button
+                  type="button"
+                  disabled={removing}
+                  onClick={async () => {
+                    setRemoving(true);
+                    try {
+                      await pendingRemoval.onConfirm();
+                      setPendingRemoval(null);
+                    } catch (err) {
+                      setError(err instanceof Error ? err.message : 'Removal failed');
+                      setPendingRemoval(null);
+                    } finally {
+                      setRemoving(false);
+                    }
+                  }}
+                  className="px-3.5 py-2 rounded-lg bg-red-600 text-white text-xs font-medium hover:bg-red-700 disabled:opacity-50"
+                >
+                  {removing ? 'Removing…' : pendingRemoval.confirmLabel}
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

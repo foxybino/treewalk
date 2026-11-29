@@ -655,6 +655,96 @@ def test_event_validation_custom_label_and_shared_marriage(client: TestClient):
     assert "1 EVEN\n2 TYPE Naturalization" in g7
 
 
+def test_removal_impact_root_guard_and_ghost_family_cleanup(client: TestClient):
+    # Create root person + spouse + child
+    root = client.post(
+        "/api/persons",
+        headers=ADMIN_HEADERS,
+        json={"given_name": "Jeremiah", "surname": "Vanderbeck", "sex": "M", "is_root": True},
+    ).json()
+    spouse = client.post(
+        "/api/persons",
+        headers=ADMIN_HEADERS,
+        json={"given_name": "Elmira", "surname": "Shuart", "sex": "F"},
+    ).json()
+    child = client.post(
+        "/api/persons",
+        headers=ADMIN_HEADERS,
+        json={"given_name": "Charles", "surname": "Vanderbeck", "sex": "M"},
+    ).json()
+
+    fam = client.post(
+        "/api/families",
+        headers=ADMIN_HEADERS,
+        json={"partner1_id": root["id"], "partner2_id": spouse["id"], "child_ids": [child["id"]]},
+    ).json()
+    client.post(
+        f"/api/families/{fam['id']}/events",
+        headers=ADMIN_HEADERS,
+        json={"event_type": "MARR", "date_raw": "1860"},
+    )
+
+    # 1. Root person deletion is blocked while other people exist
+    root_impact = client.get(
+        f"/api/persons/{root['id']}/delete-impact", headers=ADMIN_HEADERS
+    ).json()
+    assert root_impact["blocked"] is True
+    assert "Root Person" in (root_impact["block_reason"] or "")
+    del_root = client.delete(f"/api/persons/{root['id']}", headers=ADMIN_HEADERS)
+    assert del_root.status_code == 409
+
+    # 2. Deleting the family warns about deleted Marriage event, unlinked child, and orphaned people
+    fam_impact = client.get(
+        f"/api/families/{fam['id']}/delete-impact", headers=ADMIN_HEADERS
+    ).json()
+    assert fam_impact["blocked"] is False
+    assert fam_impact["splits_tree"] is True
+    assert len(fam_impact["deleted_events"]) == 1
+    assert fam_impact["deleted_events"][0]["label"] == "Marriage"
+    assert len(fam_impact["unlinked_children"]) == 1
+    assert len(fam_impact["orphaned_people"]) == 3
+    assert any("Marriage (1860)" in w for w in fam_impact["warnings"])
+
+    # 3. Unlinking child when it's their only connection warns about orphaning
+    unlink_impact = client.get(
+        f"/api/families/{fam['id']}/children/{child['id']}/unlink-impact", headers=ADMIN_HEADERS
+    ).json()
+    assert unlink_impact["splits_tree"] is True
+    assert [p["id"] for p in unlink_impact["orphaned_people"]] == [child["id"]]
+
+    # If a duplicate parent family exists, unlinking from one does NOT orphan the child
+    dup_fam = client.post(
+        "/api/families",
+        headers=ADMIN_HEADERS,
+        json={"partner1_id": root["id"], "partner2_id": spouse["id"], "child_ids": [child["id"]]},
+    ).json()
+    dup_unlink_impact = client.get(
+        f"/api/families/{dup_fam['id']}/children/{child['id']}/unlink-impact",
+        headers=ADMIN_HEADERS,
+    ).json()
+    assert dup_unlink_impact["splits_tree"] is False
+    assert dup_unlink_impact["orphaned_people"] == []
+    client.delete(f"/api/families/{dup_fam['id']}", headers=ADMIN_HEADERS)
+
+    # 4. Ghost family cleanup: deleting both partners of a childless family cleans up the empty family
+    p_a = client.post(
+        "/api/persons", headers=ADMIN_HEADERS, json={"given_name": "Ghost", "surname": "One"}
+    ).json()
+    p_b = client.post(
+        "/api/persons", headers=ADMIN_HEADERS, json={"given_name": "Ghost", "surname": "Two"}
+    ).json()
+    ghost_fam = client.post(
+        "/api/families",
+        headers=ADMIN_HEADERS,
+        json={"partner1_id": p_a["id"], "partner2_id": p_b["id"]},
+    ).json()
+    assert client.delete(f"/api/persons/{p_a['id']}", headers=ADMIN_HEADERS).status_code == 204
+    assert client.delete(f"/api/persons/{p_b['id']}", headers=ADMIN_HEADERS).status_code == 204
+    # Ghost family should have been automatically removed
+    assert client.get(f"/api/families/{ghost_fam['id']}", headers=ADMIN_HEADERS).status_code == 404
+
+
+
 
 
 

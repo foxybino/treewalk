@@ -499,6 +499,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 raise HTTPException(status_code=404, detail="Person not found")
             return detail
 
+    @app.get("/api/persons/{person_id}/delete-impact")
+    def person_delete_impact(
+        person_id: str,
+        user: AuthUser = Depends(require_editor),
+        s: Settings = Depends(get_settings),
+    ) -> dict[str, Any]:
+        with get_db(s) as conn:
+            try:
+                return repository.analyze_removal_impact(conn, "person", person_id)
+            except LookupError as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
+
     @app.delete("/api/persons/{person_id}", status_code=status.HTTP_204_NO_CONTENT)
     def delete_person(
         person_id: str,
@@ -506,7 +518,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         s: Settings = Depends(get_settings),
     ) -> Response:
         with get_db(s) as conn:
-            ok = repository.delete_person(conn, person_id, user.email)
+            try:
+                ok = repository.delete_person(conn, person_id, user.email)
+            except ValueError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
             if not ok:
                 raise HTTPException(status_code=404, detail="Person not found")
         return Response(status_code=status.HTTP_204_NO_CONTENT)
@@ -1000,6 +1015,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 repository.log_audit(conn, user.email, "update", "family", family_id, "")
             return repository.get_family_detail(conn, family_id)  # type: ignore[return-value]
 
+    @app.get("/api/families/{family_id}/delete-impact")
+    def family_delete_impact(
+        family_id: str,
+        user: AuthUser = Depends(require_editor),
+        s: Settings = Depends(get_settings),
+    ) -> dict[str, Any]:
+        with get_db(s) as conn:
+            try:
+                return repository.analyze_removal_impact(conn, "family", family_id)
+            except LookupError as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
+
     @app.delete("/api/families/{family_id}", status_code=status.HTTP_204_NO_CONTENT)
     def delete_family(
         family_id: str,
@@ -1050,6 +1077,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             repository.log_audit(conn, user.email, "link_child", "family", family_id, body.child_id)
             return repository.get_family_detail(conn, family_id)  # type: ignore[return-value]
 
+    @app.get("/api/families/{family_id}/children/{child_id}/unlink-impact")
+    def family_child_unlink_impact(
+        family_id: str,
+        child_id: str,
+        user: AuthUser = Depends(require_editor),
+        s: Settings = Depends(get_settings),
+    ) -> dict[str, Any]:
+        with get_db(s) as conn:
+            try:
+                return repository.analyze_removal_impact(conn, "family_child", family_id, child_id)
+            except LookupError as exc:
+                raise HTTPException(status_code=404, detail=str(exc)) from exc
+
     @app.delete("/api/families/{family_id}/children/{child_id}", status_code=status.HTTP_204_NO_CONTENT)
     def remove_family_child(
         family_id: str,
@@ -1062,6 +1102,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "DELETE FROM family_children WHERE family_id = ? AND child_id = ?",
                 (family_id, child_id),
             )
+            repository.cleanup_empty_families(conn)
             repository.log_audit(conn, user.email, "unlink_child", "family", family_id, child_id)
         return Response(status_code=status.HTTP_204_NO_CONTENT)
 

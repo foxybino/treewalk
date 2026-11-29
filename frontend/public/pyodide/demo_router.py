@@ -294,11 +294,20 @@ def handle_rpc(method: str, params_json: str) -> str:
             conn.execute("DELETE FROM person_links WHERE id = ?", (params["linkId"],))
             data = None
             mutated = True
+        elif method == "personDeleteImpact":
+            data = repository.analyze_removal_impact(conn, "person", params["personId"])
+        elif method == "familyDeleteImpact":
+            data = repository.analyze_removal_impact(conn, "family", params["familyId"])
+        elif method == "familyChildUnlinkImpact":
+            data = repository.analyze_removal_impact(
+                conn, "family_child", params["familyId"], params["childId"]
+            )
         elif method == "removeFamilyChild":
             conn.execute(
                 "DELETE FROM family_children WHERE family_id = ? AND child_id = ?",
                 (params["familyId"], params["childId"]),
             )
+            repository.cleanup_empty_families(conn)
             data = None
             mutated = True
         elif method == "deleteFamily":

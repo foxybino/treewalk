@@ -568,16 +568,265 @@ def update_person(
     return detail
 
 
+_FAMILY_EVENT_LABELS: dict[str, str] = {
+    "MARR": "Marriage",
+    "DIV": "Divorce",
+    "ENGA": "Engagement",
+    "MARB": "Marriage Bann",
+    "MARL": "Marriage License",
+    "ANUL": "Annulment",
+}
+
+
+def cleanup_empty_families(conn: sqlite3.Connection) -> int:
+    """Remove ghost families that have neither partners nor children."""
+    res = conn.execute(
+        """
+        DELETE FROM families
+        WHERE partner1_id IS NULL
+          AND partner2_id IS NULL
+          AND NOT EXISTS (
+              SELECT 1 FROM family_children fc WHERE fc.family_id = families.id
+          )
+        """
+    )
+    return res.rowcount
+
+
+def _graph_stats(
+    person_ids: set[str],
+    families: list[tuple[str, str | None, str | None]],
+    children_by_family: dict[str, list[str]],
+) -> tuple[int, dict[str, int]]:
+    """Return (connected_component_count, degree_by_person) for an undirected family graph."""
+    adj: dict[str, set[str]] = {pid: set() for pid in person_ids}
+
+    def _link(a: str | None, b: str | None) -> None:
+        if a and b and a != b and a in adj and b in adj:
+            adj[a].add(b)
+            adj[b].add(a)
+
+    for fid, p1, p2 in families:
+        _link(p1, p2)
+        kids = [c for c in children_by_family.get(fid, []) if c in adj]
+        for cid in kids:
+            _link(p1, cid)
+            _link(p2, cid)
+        # Siblings in the same family remain connected even if both parents are unknown
+        if len(kids) > 1:
+            first = kids[0]
+            for other in kids[1:]:
+                _link(first, other)
+
+    visited: set[str] = set()
+    components = 0
+    for pid in person_ids:
+        if pid in visited:
+            continue
+        components += 1
+        stack = [pid]
+        visited.add(pid)
+        while stack:
+            cur = stack.pop()
+            for nb in adj[cur]:
+                if nb not in visited:
+                    visited.add(nb)
+                    stack.append(nb)
+
+    degrees = {pid: len(nbs) for pid, nbs in adj.items()}
+    return components, degrees
+
+
+def analyze_removal_impact(
+    conn: sqlite3.Connection,
+    kind: str,
+    target_id: str,
+    child_id: str | None = None,
+) -> dict[str, Any]:
+    """Analyze logical/graph impact of removing a person, family, or parent-child link."""
+    person_rows = conn.execute("SELECT id, given_name, middle_name, surname, name_prefix, name_suffix, is_root FROM persons").fetchall()
+    persons_by_id = {r["id"]: r for r in person_rows}
+    name_of = {pid: format_full_name(r) for pid, r in persons_by_id.items()}
+
+    fam_rows = conn.execute("SELECT id, partner1_id, partner2_id FROM families").fetchall()
+    fc_rows = conn.execute("SELECT family_id, child_id FROM family_children").fetchall()
+
+    before_persons = set(persons_by_id.keys())
+    before_families = [(r["id"], r["partner1_id"], r["partner2_id"]) for r in fam_rows]
+    before_children: dict[str, list[str]] = {}
+    for r in fc_rows:
+        before_children.setdefault(r["family_id"], []).append(r["child_id"])
+
+    blocked = False
+    block_reason: str | None = None
+    warnings: list[str] = []
+    deleted_events: list[dict[str, str]] = []
+    unlinked_children: list[dict[str, str]] = []
+
+    after_persons = set(before_persons)
+    after_families: list[tuple[str, str | None, str | None]] = list(before_families)
+    after_children: dict[str, list[str]] = {k: list(v) for k, v in before_children.items()}
+
+    if kind == "person":
+        row = persons_by_id.get(target_id)
+        if not row:
+            raise LookupError("Person not found")
+        if row["is_root"] == 1 and len(before_persons) > 1:
+            blocked = True
+            block_reason = (
+                "Cannot delete the Root Person while other people exist in the tree. "
+                "Choose a different Root Person in Settings first."
+            )
+        after_persons.discard(target_id)
+        new_fams: list[tuple[str, str | None, str | None]] = []
+        emptied_family_ids: list[str] = []
+        for fid, p1, p2 in after_families:
+            np1 = None if p1 == target_id else p1
+            np2 = None if p2 == target_id else p2
+            kids = [c for c in after_children.get(fid, []) if c != target_id]
+            after_children[fid] = kids
+            if np1 is None and np2 is None and not kids:
+                emptied_family_ids.append(fid)
+            else:
+                new_fams.append((fid, np1, np2))
+        after_families = new_fams
+        if emptied_family_ids:
+            placeholders = ",".join("?" for _ in emptied_family_ids)
+            ev_rows = conn.execute(
+                f"SELECT event_type, date_raw, value FROM events WHERE family_id IN ({placeholders})",
+                emptied_family_ids,
+            ).fetchall()
+            for ev in ev_rows:
+                label = (
+                    ev["value"].strip()
+                    if ev["event_type"] == "EVEN" and ev["value"]
+                    else _FAMILY_EVENT_LABELS.get(ev["event_type"], ev["event_type"])
+                )
+                deleted_events.append(
+                    {"event_type": ev["event_type"], "label": label, "date_raw": ev["date_raw"] or ""}
+                )
+
+    elif kind == "family":
+        fam_match = next((f for f in before_families if f[0] == target_id), None)
+        if not fam_match:
+            raise LookupError("Family not found")
+        ev_rows = conn.execute(
+            "SELECT event_type, date_raw, value FROM events WHERE family_id = ?",
+            (target_id,),
+        ).fetchall()
+        for ev in ev_rows:
+            label = (
+                ev["value"].strip()
+                if ev["event_type"] == "EVEN" and ev["value"]
+                else _FAMILY_EVENT_LABELS.get(ev["event_type"], ev["event_type"])
+            )
+            deleted_events.append(
+                {"event_type": ev["event_type"], "label": label, "date_raw": ev["date_raw"] or ""}
+            )
+        for cid in before_children.get(target_id, []):
+            if cid in name_of:
+                unlinked_children.append({"id": cid, "full_name": name_of[cid]})
+        after_families = [f for f in after_families if f[0] != target_id]
+        after_children.pop(target_id, None)
+
+    elif kind == "family_child":
+        if not child_id:
+            raise LookupError("Child not specified")
+        if child_id not in before_children.get(target_id, []):
+            raise LookupError("Parent-child link not found")
+        after_children[target_id] = [c for c in after_children.get(target_id, []) if c != child_id]
+        # If removing this child leaves a ghost family with no partners and no children, drop its events too
+        fam_match = next((f for f in before_families if f[0] == target_id), None)
+        if fam_match and fam_match[1] is None and fam_match[2] is None and not after_children[target_id]:
+            after_families = [f for f in after_families if f[0] != target_id]
+            ev_rows = conn.execute(
+                "SELECT event_type, date_raw, value FROM events WHERE family_id = ?",
+                (target_id,),
+            ).fetchall()
+            for ev in ev_rows:
+                label = _FAMILY_EVENT_LABELS.get(ev["event_type"], ev["event_type"])
+                deleted_events.append(
+                    {"event_type": ev["event_type"], "label": label, "date_raw": ev["date_raw"] or ""}
+                )
+    else:
+        raise ValueError(f"Unknown removal kind: {kind}")
+
+    before_comp, before_deg = _graph_stats(before_persons, before_families, before_children)
+    after_comp, after_deg = _graph_stats(after_persons, after_families, after_children)
+
+    # Adjust before_comp when deleting an already-isolated person (they were their own component)
+    expected_before_comp = before_comp
+    if kind == "person" and before_deg.get(target_id, 0) == 0:
+        expected_before_comp = max(0, before_comp - 1)
+
+    splits_tree = after_comp > expected_before_comp
+    orphaned_people = [
+        {"id": pid, "full_name": name_of[pid]}
+        for pid in sorted(after_persons, key=lambda x: name_of.get(x, ""))
+        if before_deg.get(pid, 0) > 0 and after_deg.get(pid, 0) == 0
+    ]
+
+    if deleted_events:
+        ev_preview = ", ".join(
+            f"{e['label']} ({e['date_raw']})" if e["date_raw"] else e["label"]
+            for e in deleted_events[:4]
+        )
+        suffix = f" +{len(deleted_events) - 4} more" if len(deleted_events) > 4 else ""
+        warnings.append(
+            f"Permanently deletes {len(deleted_events)} shared family "
+            f"{'event' if len(deleted_events) == 1 else 'events'}: {ev_preview}{suffix}."
+        )
+    if unlinked_children:
+        c_preview = ", ".join(c["full_name"] for c in unlinked_children[:4])
+        suffix = f" +{len(unlinked_children) - 4} more" if len(unlinked_children) > 4 else ""
+        warnings.append(
+            f"Unlinks {len(unlinked_children)} "
+            f"{'child' if len(unlinked_children) == 1 else 'children'}: {c_preview}{suffix}."
+        )
+    if orphaned_people:
+        o_preview = ", ".join(p["full_name"] for p in orphaned_people[:4])
+        suffix = f" +{len(orphaned_people) - 4} more" if len(orphaned_people) > 4 else ""
+        warnings.append(
+            f"Leaves {len(orphaned_people)} "
+            f"{'person' if len(orphaned_people) == 1 else 'people'} completely disconnected "
+            f"from the tree: {o_preview}{suffix}."
+        )
+    if splits_tree and (len(orphaned_people) < (after_comp - expected_before_comp) or not orphaned_people):
+        warnings.append(
+            f"Splits the tree into {after_comp} disconnected branches "
+            f"(was {expected_before_comp})."
+        )
+
+    return {
+        "blocked": blocked,
+        "block_reason": block_reason,
+        "warnings": warnings,
+        "orphaned_people": orphaned_people,
+        "splits_tree": splits_tree,
+        "new_components": after_comp,
+        "deleted_events": deleted_events,
+        "unlinked_children": unlinked_children,
+    }
+
+
 def delete_person(conn: sqlite3.Connection, person_id: str, actor_email: str) -> bool:
     row = conn.execute("SELECT * FROM persons WHERE id = ?", (person_id,)).fetchone()
     if not row:
         return False
+    if row["is_root"] == 1:
+        total = conn.execute("SELECT COUNT(*) FROM persons").fetchone()[0]
+        if total > 1:
+            raise ValueError(
+                "Cannot delete the Root Person while other people exist in the tree. "
+                "Choose a different Root Person in Settings first."
+            )
     name = format_full_name(row)
     before_state = _person_snapshot_dict(row)
     conn.execute("DELETE FROM notes WHERE entity_type = 'person' AND entity_id = ?", (person_id,))
     conn.execute("DELETE FROM media_links WHERE entity_type = 'person' AND entity_id = ?", (person_id,))
     conn.execute("DELETE FROM source_links WHERE entity_type = 'person' AND entity_id = ?", (person_id,))
     conn.execute("DELETE FROM persons WHERE id = ?", (person_id,))
+    cleanup_empty_families(conn)
     log_audit(conn, actor_email, "delete", "person", person_id, name, before=before_state)
     return True
 

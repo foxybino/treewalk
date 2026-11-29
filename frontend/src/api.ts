@@ -15,6 +15,7 @@ import type {
   PersonLinkRecord,
   PersonSummary,
   RelationshipPath,
+  RemovalImpact,
   SnapshotRecord,
   TreeGraph,
   TreeStats,
@@ -214,6 +215,23 @@ export const api = {
     IS_DEMO_MODE
       ? pyodideRpc<void>('deleteLink', { linkId })
       : request<void>(`/api/links/${encodeURIComponent(linkId)}`, { method: 'DELETE' }),
+
+  personDeleteImpact: (personId: string) =>
+    IS_DEMO_MODE
+      ? pyodideRpc<RemovalImpact>('personDeleteImpact', { personId })
+      : request<RemovalImpact>(`/api/persons/${encodeURIComponent(personId)}/delete-impact`),
+
+  familyDeleteImpact: (familyId: string) =>
+    IS_DEMO_MODE
+      ? pyodideRpc<RemovalImpact>('familyDeleteImpact', { familyId })
+      : request<RemovalImpact>(`/api/families/${encodeURIComponent(familyId)}/delete-impact`),
+
+  familyChildUnlinkImpact: (familyId: string, childId: string) =>
+    IS_DEMO_MODE
+      ? pyodideRpc<RemovalImpact>('familyChildUnlinkImpact', { familyId, childId })
+      : request<RemovalImpact>(
+          `/api/families/${encodeURIComponent(familyId)}/children/${encodeURIComponent(childId)}/unlink-impact`,
+        ),
 
   removeFamilyChild: (familyId: string, childId: string) =>
     IS_DEMO_MODE

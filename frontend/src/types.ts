@@ -208,3 +208,14 @@ export interface RelationshipPath {
   label: string;
   steps: { person: PersonSummary; edge: string }[];
 }
+
+export interface RemovalImpact {
+  blocked: boolean;
+  block_reason: string | null;
+  warnings: string[];
+  orphaned_people: { id: string; full_name: string }[];
+  splits_tree: boolean;
+  new_components: number;
+  deleted_events: { event_type: string; label: string; date_raw: string }[];
+  unlinked_children: { id: string; full_name: string }[];
+}
