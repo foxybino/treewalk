@@ -268,28 +268,41 @@ export function App() {
           </button>
 
           {/* Primary Nav tabs */}
-          <nav className="flex items-center gap-1 bg-parchment p-1 rounded-xl border border-stoneborder">
-            {(
-              [
-                ['tree', 'Tree', GitFork],
-                ['people', 'People', Users],
-                ['relationships', 'Kinship', ArrowLeftRight],
-              ] as const
-            ).map(([id, label, Icon]) => (
-              <button
-                key={id}
-                onClick={() => setTab(id)}
-                className={`inline-flex items-center gap-1.5 px-3 py-2 sm:py-1.5 rounded-lg text-xs font-medium transition ${
-                  tab === id
-                    ? 'bg-white text-forest-700 shadow-sm border border-stoneborder/70'
-                    : 'text-stone-600 hover:text-ink'
-                }`}
+          {(() => {
+            const hasTreeData = (stats?.persons ?? 0) > 0;
+            return (
+              <nav
+                className="flex items-center gap-1 bg-parchment p-1 rounded-xl border border-stoneborder"
+                aria-label="Primary navigation"
               >
-                <Icon className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
-                <span>{label}</span>
-              </button>
-            ))}
-          </nav>
+                {(
+                  [
+                    ['tree', 'Tree', GitFork],
+                    ['people', 'People', Users],
+                    ['relationships', 'Kinship', ArrowLeftRight],
+                  ] as const
+                ).map(([id, label, Icon]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    disabled={!hasTreeData}
+                    onClick={() => hasTreeData && setTab(id)}
+                    title={!hasTreeData ? 'Add a person or import a tree first' : undefined}
+                    className={`inline-flex items-center gap-1.5 px-3 py-2 sm:py-1.5 rounded-lg text-xs font-medium transition ${
+                      !hasTreeData
+                        ? 'text-stone-400 opacity-50 cursor-not-allowed'
+                        : tab === id
+                          ? 'bg-white text-forest-700 shadow-sm border border-stoneborder/70'
+                          : 'text-stone-600 hover:text-ink'
+                    }`}
+                  >
+                    <Icon className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
+                    <span>{label}</span>
+                  </button>
+                ))}
+              </nav>
+            );
+          })()}
 
           {/* Quick jump search + user name + hamburger menu */}
           <div className="flex items-center gap-2 sm:gap-3">

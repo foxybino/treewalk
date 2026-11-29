@@ -109,9 +109,9 @@ async function getPyodide(): Promise<PyodideInstance> {
     await py.loadPackage(['sqlite3']);
 
     const [zipRes, routerRes, gedRes, savedBytes] = await Promise.all([
-      fetch(`${base}pyodide/treewalk-py.zip`),
-      fetch(`${base}pyodide/demo_router.py`),
-      fetch(`${base}pyodide/demo-tree.ged`),
+      fetch(`${base}pyodide/treewalk-py.zip`, { cache: 'no-cache' }),
+      fetch(`${base}pyodide/demo_router.py`, { cache: 'no-cache' }),
+      fetch(`${base}pyodide/demo-tree.ged`, { cache: 'no-cache' }),
       loadSavedDb(),
     ]);
 
