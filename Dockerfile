@@ -1,5 +1,5 @@
 # Stage 1: Build React frontend
-FROM node:20-alpine AS frontend-build
+FROM node:26-trixie-slim AS frontend-build
 WORKDIR /src/frontend
 COPY frontend/package.json ./
 RUN npm install --no-audit --no-fund
@@ -7,7 +7,7 @@ COPY frontend/ ./
 RUN npm run build
 
 # Stage 2: Python FastAPI runtime
-FROM python:3.12-slim AS runtime
+FROM python:3.15-slim-trixie AS runtime
 WORKDIR /app
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
